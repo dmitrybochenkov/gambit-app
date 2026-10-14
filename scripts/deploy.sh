@@ -2,5 +2,5 @@
 
 set -Eeuo pipefail
 
-exec ssh -t dimension-x \
+exec ssh -t gambit-oz \
     'export PATH="$HOME/.local/bin:$PATH"; cd /opt/apps/gambit && scripts/deploy-production.sh'

@@ -132,6 +132,7 @@ class TournamentPlanItem:
     season_name: str
     scoring_config_id: int
     tournament_type_id: int
+    variant_id: int
     tournament_fund: int | None
     action: str
     existing_id: int | None = None
@@ -305,6 +306,7 @@ def build_import_plan(
     try:
         validate_required_database_state(connection)
         legacy_type_id = get_required_tournament_type_id(connection, LEGACY_TOURNAMENT_TYPE_CODE)
+        legacy_variant_id = get_required_legacy_variant_id(connection, legacy_type_id)
         effective_strict_expectations = strict_expectations and source.source_format != "csv"
         user_items = build_user_plan(
             connection,
@@ -323,6 +325,7 @@ def build_import_plan(
             source,
             resolved_rows,
             legacy_type_id,
+            legacy_variant_id,
             strict_expectations=effective_strict_expectations,
         )
         result_items = build_result_plan(
@@ -890,6 +893,7 @@ def build_tournament_plan(
     source: ImportSource,
     resolved_rows: list[ResolvedResultRow],
     legacy_type_id: int,
+    legacy_variant_id: int,
     *,
     strict_expectations: bool = True,
 ) -> tuple[list[TournamentPlanItem], dict[str, int], list[str]]:
@@ -908,7 +912,7 @@ def build_tournament_plan(
         tournament_fund = None
         existing = connection.execute(
             """
-            SELECT id, season_id, scoring_config_id, tournament_type_id, date,
+            SELECT id, season_id, scoring_config_id, tournament_type_id, variant_id, date,
                    tournament_fund, status
             FROM tournaments
             WHERE date = ?
@@ -924,6 +928,7 @@ def build_tournament_plan(
                 "season_id": int(season["id"]),
                 "scoring_config_id": int(season["scoring_config_id"]),
                 "tournament_type_id": legacy_type_id,
+                "variant_id": legacy_variant_id,
                 "tournament_fund": None,
                 "status": "closed",
             }
@@ -931,6 +936,9 @@ def build_tournament_plan(
                 "season_id": int(existing["season_id"]),
                 "scoring_config_id": int(existing["scoring_config_id"]),
                 "tournament_type_id": int(existing["tournament_type_id"]),
+                "variant_id": (
+                    None if existing["variant_id"] is None else int(existing["variant_id"])
+                ),
                 "tournament_fund": (
                     None
                     if existing["tournament_fund"] is None
@@ -950,6 +958,7 @@ def build_tournament_plan(
                 season_name=str(season["name"]),
                 scoring_config_id=int(season["scoring_config_id"]),
                 tournament_type_id=legacy_type_id,
+                variant_id=legacy_variant_id,
                 tournament_fund=tournament_fund,
                 action=action,
                 existing_id=existing_id,
@@ -1116,18 +1125,20 @@ def apply_tournaments(
                 season_id,
                 scoring_config_id,
                 tournament_type_id,
+                variant_id,
                 date,
                 tournament_fund,
                 status,
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, 'closed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, 'closed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             """,
             (
                 item.season_id,
                 item.scoring_config_id,
                 item.tournament_type_id,
+                item.variant_id,
                 item.tournament_date.isoformat(),
                 item.tournament_fund,
             ),
@@ -1389,7 +1400,14 @@ def connect_existing_database(db_path: Path) -> sqlite3.Connection:
 
 
 def validate_required_database_state(connection: sqlite3.Connection) -> None:
-    required_tables = {"users", "seasons", "tournament_types", "tournaments", "tournament_results"}
+    required_tables = {
+        "users",
+        "seasons",
+        "tournament_types",
+        "tournament_variants",
+        "tournaments",
+        "tournament_results",
+    }
     existing_tables = {
         str(row["name"])
         for row in connection.execute(
@@ -1399,7 +1417,8 @@ def validate_required_database_state(connection: sqlite3.Connection) -> None:
     missing_tables = sorted(required_tables - existing_tables)
     if missing_tables:
         raise ImportValidationError(f"Database is missing tables: {', '.join(missing_tables)}.")
-    get_required_tournament_type_id(connection, LEGACY_TOURNAMENT_TYPE_CODE)
+    legacy_type_id = get_required_tournament_type_id(connection, LEGACY_TOURNAMENT_TYPE_CODE)
+    get_required_legacy_variant_id(connection, legacy_type_id)
 
 
 def get_required_tournament_type_id(connection: sqlite3.Connection, code: str) -> int:
@@ -1410,6 +1429,22 @@ def get_required_tournament_type_id(connection: sqlite3.Connection, code: str) -
     if row is None:
         raise ImportValidationError(f"Tournament type {code!r} does not exist.")
     return int(row["id"])
+
+
+def get_required_legacy_variant_id(
+    connection: sqlite3.Connection,
+    legacy_tournament_type_id: int,
+) -> int:
+    rows = connection.execute(
+        "SELECT id FROM tournament_variants "
+        "WHERE legacy_tournament_type_id = ? AND is_legacy_unknown = 1",
+        (legacy_tournament_type_id,),
+    ).fetchall()
+    if len(rows) != 1:
+        raise ImportValidationError(
+            "Exactly one legacy_unknown tournament variant is required for history import."
+        )
+    return int(rows[0]["id"])
 
 
 def find_season_for_date(connection: sqlite3.Connection, value: date) -> sqlite3.Row | None:
@@ -1558,6 +1593,7 @@ def export_report(directory: Path, plan: ImportPlan) -> None:
                 "season_name": item.season_name,
                 "scoring_config_id": item.scoring_config_id,
                 "tournament_type_id": item.tournament_type_id,
+                "variant_id": item.variant_id,
                 "tournament_fund": ""
                 if item.tournament_fund is None
                 else money(item.tournament_fund),

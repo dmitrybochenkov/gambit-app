@@ -104,6 +104,12 @@ async def select_tournament_hub_action(
         await _edit_calendar_month(callback, state=state)
         return
 
+    if callback_data.action == superadmin_tournaments_kb.SuperadminTournamentHubAction.CONSTRUCTOR:
+        from app.bot.telegram.handlers.superadmin.tournament_constructor import open_constructor
+
+        await open_constructor(callback, state)
+        return
+
     if callback_data.action == superadmin_tournaments_kb.SuperadminTournamentHubAction.OPEN:
         await _edit_open_tournament_list(callback, page=0)
         return
@@ -204,7 +210,7 @@ async def select_tournament_calendar_action(
             preview = await tournament_planning_service.get_calendar_create_preview(
                 await resolve_admin_actor_user_id(callback.from_user.id),
                 tournament_date=date.fromisoformat(callback_data.day),
-                tournament_type_id=callback_data.tournament_type_id,
+                variant_id=callback_data.variant_id,
             )
             await callback.answer()
             if callback.message is not None:
@@ -217,7 +223,7 @@ async def select_tournament_calendar_action(
                             month=callback_data.month,
                             row=callback_data.row,
                             day=callback_data.day,
-                            tournament_type_id=callback_data.tournament_type_id,
+                            variant_id=callback_data.variant_id,
                         )
                     ),
                 )
@@ -229,7 +235,7 @@ async def select_tournament_calendar_action(
             await tournament_planning_service.create_calendar_tournament(
                 await resolve_admin_actor_user_id(callback.from_user.id),
                 tournament_date=date.fromisoformat(callback_data.day),
-                tournament_type_id=callback_data.tournament_type_id,
+                variant_id=callback_data.variant_id,
             )
             await _edit_calendar_week(
                 callback,
@@ -254,7 +260,7 @@ async def select_tournament_calendar_action(
                 for offset in range(7)
             }
             for item in preview.tournaments:
-                draft[item.tournament_date.isoformat()] = item.tournament_type.id
+                draft[item.tournament_date.isoformat()] = item.tournament_type.variant_id
             await state.set_state(WeeklyAutofillEditorStates.editing)
             await state.update_data(
                 **{
@@ -332,7 +338,7 @@ async def select_tournament_calendar_action(
             preview = await tournament_planning_service.get_type_change_preview(
                 await resolve_admin_actor_user_id(callback.from_user.id),
                 tournament_id=callback_data.tournament_id,
-                new_tournament_type_id=callback_data.tournament_type_id,
+                new_variant_id=callback_data.variant_id,
             )
             await callback.answer()
             if callback.message is not None:
@@ -348,7 +354,7 @@ async def select_tournament_calendar_action(
                             month=callback_data.month,
                             row=callback_data.row,
                             tournament_id=callback_data.tournament_id,
-                            tournament_type_id=callback_data.tournament_type_id,
+                            variant_id=callback_data.variant_id,
                         )
                     ),
                 )
@@ -360,7 +366,7 @@ async def select_tournament_calendar_action(
             await tournament_planning_service.change_calendar_tournament_type(
                 await resolve_admin_actor_user_id(callback.from_user.id),
                 tournament_id=callback_data.tournament_id,
-                new_tournament_type_id=callback_data.tournament_type_id,
+                new_variant_id=callback_data.variant_id,
             )
             await _edit_calendar_week(
                 callback,
@@ -490,9 +496,9 @@ async def edit_weekly_autofill(
             options = await tournament_planning_service.list_calendar_tournament_type_options(
                 await resolve_admin_actor_user_id(callback.from_user.id)
             )
-            if callback_data.tournament_type_id not in {option.id for option in options}:
+            if callback_data.variant_id not in {option.variant_id for option in options}:
                 raise CalendarAutofillDraftInvalidError
-            draft[_autofill_date_for_weekday(draft, weekday)] = callback_data.tournament_type_id
+            draft[_autofill_date_for_weekday(draft, weekday)] = callback_data.variant_id
             await _store_weekly_autofill_draft(state, draft)
             await _render_weekly_autofill_main(callback, state)
             return
@@ -505,7 +511,7 @@ async def edit_weekly_autofill(
             items = tuple(
                 TournamentCalendarDraftItem(
                     tournament_date=tournament_date,
-                    tournament_type_id=tournament_type_id,
+                    variant_id=tournament_type_id,
                 )
                 for tournament_date, tournament_type_id in draft.items()
                 if tournament_type_id is not None
@@ -556,7 +562,9 @@ async def edit_weekly_template(
             view = await tournament_planning_service.get_weekly_template(
                 await resolve_admin_actor_user_id(callback.from_user.id)
             )
-            draft = {day.weekday: [item.id for item in day.tournament_types] for day in view.days}
+            draft = {
+                day.weekday: [item.variant_id for item in day.tournament_types] for day in view.days
+            }
             await state.set_state(WeeklyTemplateEditorStates.editing)
             await state.update_data(
                 **{
@@ -582,9 +590,7 @@ async def edit_weekly_template(
         if action == superadmin_tournaments_kb.WeeklyTemplateAction.SAVE:
             await tournament_planning_service.replace_weekly_template(
                 await resolve_admin_actor_user_id(callback.from_user.id),
-                tournament_type_ids_by_weekday={
-                    day: tuple(type_ids) for day, type_ids in draft.items()
-                },
+                variant_ids_by_weekday={day: tuple(type_ids) for day, type_ids in draft.items()},
             )
             await state.clear()
             await _edit_calendar_week(
@@ -613,11 +619,11 @@ async def edit_weekly_template(
         if action == superadmin_tournaments_kb.WeeklyTemplateAction.ADD:
             options = await tournament_planning_service.list_weekly_template_add_options(
                 await resolve_admin_actor_user_id(callback.from_user.id),
-                selected_tournament_type_ids=tuple(draft[weekday]),
+                selected_variant_ids=tuple(draft[weekday]),
             )
-            if callback_data.tournament_type_id not in {item.id for item in options}:
+            if callback_data.variant_id not in {item.variant_id for item in options}:
                 raise WeeklyTemplateTournamentTypeNotAllowedError
-            draft[weekday].append(callback_data.tournament_type_id)
+            draft[weekday].append(callback_data.variant_id)
             await _store_weekly_template_draft(state, draft)
             await _render_weekly_template_day(callback, state, weekday)
             return
@@ -697,33 +703,33 @@ async def manage_tournament_formats(
         if action == superadmin_tournaments_kb.TournamentFormatAction.DETAIL:
             await _render_tournament_format_detail(
                 callback,
-                tournament_type_id=callback_data.tournament_type_id,
+                tournament_type_id=callback_data.variant_id,
                 page=callback_data.page,
             )
             return
         if action == superadmin_tournaments_kb.TournamentFormatAction.ENABLE:
             await tournament_planning_service.set_tournament_format_creatable(
                 await resolve_admin_actor_user_id(callback.from_user.id),
-                tournament_type_id=callback_data.tournament_type_id,
+                variant_id=callback_data.variant_id,
                 is_creatable=True,
             )
             await _render_tournament_format_detail(
                 callback,
-                tournament_type_id=callback_data.tournament_type_id,
+                tournament_type_id=callback_data.variant_id,
                 page=callback_data.page,
             )
             return
         if action == superadmin_tournaments_kb.TournamentFormatAction.DISABLE_PREVIEW:
             view = await tournament_planning_service.get_tournament_format(
                 await resolve_admin_actor_user_id(callback.from_user.id),
-                callback_data.tournament_type_id,
+                callback_data.variant_id,
             )
             affected = set(view.affected_weekdays)
             if draft is not None:
                 affected.update(
                     weekday
                     for weekday, type_ids in draft.items()
-                    if callback_data.tournament_type_id in type_ids
+                    if callback_data.variant_id in type_ids
                 )
             await callback.answer()
             if callback.message is not None:
@@ -735,7 +741,7 @@ async def manage_tournament_formats(
                     ),
                     reply_markup=(
                         superadmin_tournaments_kb.tournament_format_disable_confirmation_keyboard(
-                            tournament_type_id=callback_data.tournament_type_id,
+                            variant_id=callback_data.variant_id,
                             page=callback_data.page,
                         )
                     ),
@@ -744,22 +750,20 @@ async def manage_tournament_formats(
         if action == superadmin_tournaments_kb.TournamentFormatAction.DISABLE_CONFIRM:
             await tournament_planning_service.set_tournament_format_creatable(
                 await resolve_admin_actor_user_id(callback.from_user.id),
-                tournament_type_id=callback_data.tournament_type_id,
+                variant_id=callback_data.variant_id,
                 is_creatable=False,
             )
             if draft is not None:
                 updated_draft = {
                     weekday: [
-                        type_id
-                        for type_id in type_ids
-                        if type_id != callback_data.tournament_type_id
+                        type_id for type_id in type_ids if type_id != callback_data.variant_id
                     ]
                     for weekday, type_ids in draft.items()
                 }
                 await _store_weekly_template_draft(state, updated_draft)
             await _render_tournament_format_detail(
                 callback,
-                tournament_type_id=callback_data.tournament_type_id,
+                tournament_type_id=callback_data.variant_id,
                 page=callback_data.page,
             )
     except AdminAccessDeniedError:
@@ -831,6 +835,7 @@ async def select_tournament_calendar_format_action(
                 await resolve_admin_actor_user_id(callback.from_user.id),
                 year=callback_data.year,
                 month=callback_data.month,
+                variant_id=callback_data.variant_id,
                 tournament_type_id=callback_data.tournament_type_id,
             )
             await callback.answer()
@@ -1162,7 +1167,7 @@ def _validate_tournament_format_callback(
             superadmin_tournaments_kb.TournamentFormatAction.DISABLE_PREVIEW,
             superadmin_tournaments_kb.TournamentFormatAction.DISABLE_CONFIRM,
         }
-        and callback_data.tournament_type_id <= 0
+        and callback_data.variant_id <= 0
     ):
         raise WeeklyTemplateInvalidError
 
@@ -1199,7 +1204,7 @@ async def _render_tournament_format_detail(
             callback.message,
             text=tournament_fmt.tournament_format_detail(view.tournament_format),
             reply_markup=superadmin_tournaments_kb.tournament_format_detail_keyboard(
-                tournament_type_id=tournament_type_id,
+                variant_id=tournament_type_id,
                 is_creatable=view.tournament_format.is_creatable,
                 page=page,
             ),
@@ -1288,7 +1293,7 @@ def _validate_weekly_autofill_callback(
         raise CalendarAutofillDraftInvalidError
     if (
         action == superadmin_tournaments_kb.WeeklyAutofillAction.SELECT
-        and callback_data.tournament_type_id <= 0
+        and callback_data.variant_id <= 0
     ):
         raise CalendarAutofillDraftInvalidError
     if action == superadmin_tournaments_kb.WeeklyAutofillAction.REMOVE:
@@ -1439,7 +1444,7 @@ def _validate_weekly_template_callback(
         raise WeeklyTemplateInvalidError
     if (
         action == superadmin_tournaments_kb.WeeklyTemplateAction.ADD
-        and callback_data.tournament_type_id <= 0
+        and callback_data.variant_id <= 0
     ):
         raise WeeklyTemplateInvalidError
 
@@ -1455,10 +1460,10 @@ async def _weekly_template_catalog(actor_user_id: int) -> dict[int, object]:
     template = await tournament_planning_service.get_weekly_template(actor_user_id)
     options = await tournament_planning_service.list_weekly_template_add_options(
         actor_user_id,
-        selected_tournament_type_ids=(),
+        selected_variant_ids=(),
     )
     return {
-        item.id: item
+        item.variant_id: item
         for item in [
             *(item for day in template.days for item in day.tournament_types),
             *options,
@@ -1549,7 +1554,7 @@ async def _render_weekly_template_add_options(
         raise WeeklyTemplateInvalidError
     options = await tournament_planning_service.list_weekly_template_add_options(
         await resolve_admin_actor_user_id(callback.from_user.id),
-        selected_tournament_type_ids=tuple(draft[weekday]),
+        selected_variant_ids=tuple(draft[weekday]),
     )
     await callback.answer()
     if callback.message is not None:

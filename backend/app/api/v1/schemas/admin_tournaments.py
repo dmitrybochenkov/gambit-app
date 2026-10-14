@@ -14,7 +14,8 @@ from .media import PhotoDescriptorResponse
 class AdminTournamentResponse(BaseModel):
     id: int
     date: date
-    tournament_type_id: int
+    variant_id: int | None
+    tournament_type_id: int | None
     tournament_type_code: str | None
     tournament_type_name: str | None
     registration_open: bool
@@ -24,6 +25,7 @@ class AdminTournamentResponse(BaseModel):
         return cls(
             id=view.id,
             date=view.date,
+            variant_id=view.variant_id,
             tournament_type_id=view.tournament_type_id,
             tournament_type_code=view.tournament_type_code,
             tournament_type_name=view.tournament_type_name,

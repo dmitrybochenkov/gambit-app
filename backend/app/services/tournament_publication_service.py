@@ -35,6 +35,7 @@ from app.services.dto.results import (
 )
 from app.services.dto.tournaments import TournamentScheduleDetailsView
 from app.services.result_service import ResultService, ResultTournamentNotFoundError
+from app.services.tournament_runtime_rules import tournament_runtime_rules_resolver
 from app.services.tournament_service import build_tournament_schedule_details, tournament_view
 
 
@@ -405,14 +406,8 @@ class TournamentPublicationService:
         session: AsyncSession,
         tournament: Tournament,
     ) -> KnockoutMode:
-        from app.db.repositories.tournament_type_repository import TournamentTypeRepository
-
-        rule = await TournamentTypeRepository(session).get_rule_capabilities(
-            tournament.tournament_type_id
-        )
-        if rule is None:
-            return KnockoutMode.NONE
-        return rule.knockout_mode
+        rules = await tournament_runtime_rules_resolver.load(session, tournament)
+        return rules.knockout_mode
 
     def _destinations(self) -> list[tuple[TournamentPublicationDestination, int]]:
         destinations = []

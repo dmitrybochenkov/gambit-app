@@ -6,20 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.common.clock import Clock, club_clock
 from app.config import settings
-from app.db.models import (
-    ScoringConfig,
-    Tournament,
-    TournamentTypeRule,
-)
+from app.db.models import Tournament
 from app.db.models.enums import (
-    KnockoutMode,
     TournamentStatus,
     UserRole,
 )
-from app.db.repositories.scoring_config_repository import ScoringConfigRepository
 from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
-from app.db.repositories.tournament_type_repository import TournamentTypeRepository
 from app.db.session import SessionFactory
 from app.domain.open_tournament_edit_policy import can_edit_open_tournament_for_actor
 from app.domain.tournament_close_policy import is_tournament_closeable
@@ -50,13 +43,17 @@ from app.services.result_errors import (
 )
 from app.services.result_fields import ResultField
 from app.services.result_rules import (
-    calculate_knockout_points,
-    calculate_tournament_points,
     result_field_is_allowed,
     validate_game_results,
     validate_tournament_fund,
 )
 from app.services.tournament_photo_service import TournamentPhotoService
+from app.services.tournament_runtime_rules import (
+    TournamentRuntimeRules,
+    calculate_knockout_points_from_rules,
+    calculate_tournament_points_from_rules,
+    tournament_runtime_rules_resolver,
+)
 from app.services.tournament_service import tournament_view
 
 __all__ = [
@@ -177,22 +174,16 @@ class ResultService:
             if not readiness.is_ready:
                 raise ResultValidationError(readiness.reasons)
 
-            scoring_config, rule = await self._scoring(session, tournament)
+            rules = await self._runtime_rules(session, tournament, require_recalculable=True)
 
             players = [
                 replace(
                     player,
-                    tournament_points=calculate_tournament_points(
-                        tournament_fund=Decimal(fund),
-                        place=player.place,
-                        scoring_config=scoring_config,
-                        rule=rule,
+                    tournament_points=calculate_tournament_points_from_rules(
+                        Decimal(fund), player.place, rules
                     ),
-                    knockout_points=calculate_knockout_points(
-                        knockouts_count=player.knockouts_count,
-                        big_knockouts_count=player.big_knockouts_count,
-                        scoring_config=scoring_config,
-                        rule=rule,
+                    knockout_points=calculate_knockout_points_from_rules(
+                        player.knockouts_count, player.big_knockouts_count, rules
                     ),
                 )
                 for player in view.players
@@ -219,22 +210,16 @@ class ResultService:
             if not readiness.is_ready:
                 raise ResultValidationError(readiness.reasons)
 
-            scoring_config, rule = await self._scoring(session, tournament)
+            rules = await self._runtime_rules(session, tournament, require_recalculable=True)
             tournament.tournament_fund = fund
             tournament.status = TournamentStatus.CLOSED
             results = await TournamentResultRepository(session).list_by_tournament(tournament.id)
             for item in results:
-                item.tournament_points = calculate_tournament_points(
-                    tournament_fund=Decimal(fund),
-                    place=item.place,
-                    scoring_config=scoring_config,
-                    rule=rule,
+                item.tournament_points = calculate_tournament_points_from_rules(
+                    Decimal(fund), item.place, rules
                 )
-                item.knockout_points = calculate_knockout_points(
-                    knockouts_count=item.knockouts_count,
-                    big_knockouts_count=item.big_knockouts_count,
-                    scoring_config=scoring_config,
-                    rule=rule,
+                item.knockout_points = calculate_knockout_points_from_rules(
+                    item.knockouts_count, item.big_knockouts_count, rules
                 )
             issued_rewards = await PlayerRewardService(
                 self.session_factory,
@@ -338,16 +323,18 @@ class ResultService:
         if result is None:
             raise ResultUserNotFoundError
 
-        knockout_mode, supports_bonus_points = await self._result_capabilities(session, tournament)
+        rules = await self._runtime_rules(session, tournament)
         if not result_field_is_allowed(
             field=field,
-            knockout_mode=knockout_mode.value,
-            supports_bonus_points=supports_bonus_points,
+            knockout_mode=rules.knockout_mode.value,
+            supports_bonus_points=rules.supports_bonus_points,
+            knockout_enabled=rules.knockout_enabled,
+            big_knockout_enabled=rules.big_knockout_enabled,
         ):
             raise ResultInvalidPlayerDataError
         if value < 0:
             raise ResultInvalidPlayerDataError
-        if field == ResultField.PLACE and value not in {1, 2, 3, 4, 5}:
+        if field == ResultField.PLACE and value not in set(rules.required_places):
             raise ResultInvalidPlayerDataError
 
         if field == ResultField.PLACE:
@@ -369,17 +356,18 @@ class ResultService:
     def _tournament_day(self) -> date:
         return resolve_tournament_day(self.clock, self.tournament_day_start_hour)
 
-    async def _result_capabilities(
+    async def _runtime_rules(
         self,
         session: AsyncSession,
         tournament: Tournament,
-    ) -> tuple[KnockoutMode, bool]:
-        rule_row = await TournamentTypeRepository(session).get_rule_capabilities(
-            tournament.tournament_type_id
+        *,
+        require_recalculable: bool = False,
+    ) -> TournamentRuntimeRules:
+        return await tournament_runtime_rules_resolver.load(
+            session,
+            tournament,
+            require_recalculable=require_recalculable,
         )
-        if rule_row is None:
-            return KnockoutMode.NONE, False
-        return rule_row.knockout_mode, bool(rule_row.supports_bonus_points)
 
     async def _results_view(
         self,
@@ -408,10 +396,7 @@ class ResultService:
             for row in result_rows
         ]
         players.sort(key=lambda player: player.display_name.casefold())
-        knockout_mode, supports_bonus_points = await self._result_capabilities(
-            session,
-            tournament,
-        )
+        rules = await self._runtime_rules(session, tournament)
         photos = await self._photo_service.list_for_tournament_in_session(
             session,
             tournament.id,
@@ -422,8 +407,11 @@ class ResultService:
             players=players,
             photo_count=len(photos),
             photos=tuple(photos),
-            knockout_mode=knockout_mode.value,
-            supports_bonus_points=supports_bonus_points,
+            knockout_mode=rules.knockout_mode.value,
+            supports_bonus_points=rules.supports_bonus_points,
+            knockout_enabled=rules.knockout_enabled,
+            big_knockout_enabled=rules.big_knockout_enabled,
+            configured_prize_places=rules.required_places,
         )
 
     async def _readiness_view(
@@ -460,20 +448,6 @@ class ResultService:
             has_checkins=has_checkins,
             validation_errors=validation_errors,
             reasons=reasons,
-        )
-
-    async def _scoring(
-        self,
-        session: AsyncSession,
-        tournament: Tournament,
-    ) -> tuple[ScoringConfig, TournamentTypeRule | None]:
-        scoring_config = await ScoringConfigRepository(session).get_by_id(
-            tournament.scoring_config_id
-        )
-        if scoring_config is None:
-            raise ResultTournamentNotFoundError
-        return scoring_config, await TournamentTypeRepository(session).get_rule(
-            tournament.tournament_type_id
         )
 
 

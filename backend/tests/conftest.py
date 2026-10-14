@@ -1,17 +1,35 @@
+from decimal import Decimal
+
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.db.factories import create_user
 from app.db.models import (
     AchievementType,
+    ConstructorTournamentType,
+    EconomyOperation,
+    ScoringConfig,
     TournamentEconomyConfig,
     TournamentRebuyConfig,
     TournamentType,
     TournamentTypeRule,
+    TournamentVariant,
     User,
+    VariantOperation,
+    VariantPrizeRule,
     WeeklyTournamentTemplate,
 )
 from app.db.models.enums import HallOfFameAchievementKind, KnockoutMode
+from app.domain.prize_multiplier_places import parse_prize_multiplier_places
+from app.domain.tournament_constructor import (
+    EconomyOperationKind,
+    EconomyOperationSpec,
+    TournamentVariantSpec,
+    VariantOperationSpec,
+    VariantPrizeRuleSpec,
+    tournament_variant_fingerprint,
+)
 
 ACHIEVEMENT_TYPES = {
     HallOfFameAchievementKind.RATING_WINNER: (
@@ -278,11 +296,11 @@ def build_weekly_templates() -> list[WeeklyTournamentTemplate]:
     return [
         WeeklyTournamentTemplate(
             weekday=2,
-            tournament_type_id=tournament_type_id("bounty_v2"),
+            tournament_type_id=tournament_type_id("bounty_v3"),
         ),
         WeeklyTournamentTemplate(
             weekday=3,
-            tournament_type_id=tournament_type_id("classic_v2"),
+            tournament_type_id=tournament_type_id("freeroll"),
         ),
         WeeklyTournamentTemplate(
             weekday=4,
@@ -290,7 +308,7 @@ def build_weekly_templates() -> list[WeeklyTournamentTemplate]:
         ),
         WeeklyTournamentTemplate(
             weekday=5,
-            tournament_type_id=tournament_type_id("deep_stack"),
+            tournament_type_id=tournament_type_id("deep_stack_v2"),
         ),
         WeeklyTournamentTemplate(
             weekday=6,
@@ -645,7 +663,30 @@ def seed_tournament_types(session: Session) -> None:
 
 
 async def seed_tournament_types_async(session: AsyncSession) -> None:
-    session.add_all(build_tournament_types())
+    old_types = build_tournament_types()
+    session.add_all(old_types)
+    await session.flush()
+    for tournament_type in old_types:
+        constructor_type = ConstructorTournamentType(
+            id=tournament_type.id,
+            name=tournament_type.name,
+            description=tournament_type.description,
+            calendar_prefix=tournament_type.calendar_code,
+            is_archived=False,
+        )
+        session.add(constructor_type)
+        await session.flush()
+        session.add(
+            TournamentVariant(
+                id=tournament_type.id,
+                tournament_type_id=constructor_type.id,
+                legacy_tournament_type_id=tournament_type.id,
+                variant_number=1,
+                fingerprint=f"{tournament_type.id:064x}",
+                is_archived=not tournament_type.is_creatable,
+                is_legacy_unknown=tournament_type.code == "legacy_unknown",
+            )
+        )
     await session.flush()
 
 
@@ -658,16 +699,224 @@ async def seed_achievement_types_async(session: AsyncSession) -> None:
 
 
 async def seed_tournament_configs_async(session: AsyncSession) -> None:
-    session.add_all(build_tournament_economy_configs())
-    session.add_all(build_tournament_rebuy_configs())
+    configs = build_tournament_economy_configs()
+    rebuys = build_tournament_rebuy_configs()
+    session.add_all(configs)
+    session.add_all(rebuys)
+    await session.flush()
+    operations: dict[tuple[EconomyOperationKind, int, int], EconomyOperation] = {}
+
+    async def operation(
+        kind: EconomyOperationKind,
+        fee_rub: int,
+        chips: int,
+    ) -> EconomyOperation:
+        key = (kind, fee_rub, chips)
+        if key not in operations:
+            row = EconomyOperation(kind=kind, fee_rub=fee_rub, chips=chips)
+            session.add(row)
+            await session.flush()
+            operations[key] = row
+        return operations[key]
+
+    for config in configs:
+        variant_id = config.tournament_type_id
+        entry = await operation(
+            EconomyOperationKind.ENTRY,
+            config.entry_fee,
+            config.entry_stack,
+        )
+        addon = await operation(
+            EconomyOperationKind.ADDON,
+            config.addon_fee,
+            config.addon_stack,
+        )
+        session.add_all(
+            [
+                VariantOperation(
+                    variant_id=variant_id,
+                    economy_operation_id=entry.id,
+                    operation_kind=EconomyOperationKind.ENTRY,
+                    position=1,
+                ),
+                VariantOperation(
+                    variant_id=variant_id,
+                    economy_operation_id=addon.id,
+                    operation_kind=EconomyOperationKind.ADDON,
+                    position=1,
+                ),
+            ]
+        )
+        for rebuy in sorted(
+            (row for row in rebuys if row.tournament_type_id == variant_id),
+            key=lambda row: row.rebuy_order,
+        ):
+            rebuy_operation = await operation(
+                EconomyOperationKind.REBUY,
+                rebuy.fee,
+                rebuy.stack,
+            )
+            session.add(
+                VariantOperation(
+                    variant_id=variant_id,
+                    economy_operation_id=rebuy_operation.id,
+                    operation_kind=EconomyOperationKind.REBUY,
+                    position=rebuy.rebuy_order,
+                )
+            )
     await session.flush()
 
 
 async def seed_tournament_rules_async(session: AsyncSession) -> None:
-    session.add_all(build_tournament_type_rules())
+    rules = build_tournament_type_rules()
+    session.add_all(rules)
+    await session.flush()
+    scoring = (await session.scalars(select(ScoringConfig).limit(1))).one()
+    for rule in rules:
+        variant = await session.get(TournamentVariant, rule.tournament_type_id)
+        assert variant is not None
+        multiplier_places = set(
+            parse_prize_multiplier_places(rule.prize_place_multiplier_places)
+            if rule.prize_place_multiplier_places
+            else ()
+        )
+        session.add_all(
+            [
+                VariantPrizeRule(
+                    variant_id=variant.id,
+                    place=place,
+                    coefficient=getattr(scoring, f"place_{place}_coefficient"),
+                    multiplier=(
+                        Decimal(rule.prize_place_multiplier)
+                        if place in multiplier_places
+                        else Decimal("1")
+                    ),
+                )
+                for place in range(1, 6)
+            ]
+        )
+        variant.common_prize_multiplier = Decimal(rule.points_multiplier)
+        variant.supports_bonus_points = rule.supports_bonus_points
+        variant.knockout_enabled = rule.knockout_mode in {
+            KnockoutMode.SMALL,
+            KnockoutMode.SMALL_BIG,
+            KnockoutMode.MAIN_KO,
+        }
+        variant.big_knockout_enabled = rule.knockout_mode in {
+            KnockoutMode.SMALL_BIG,
+            KnockoutMode.MAIN_KO,
+        }
+        variant.knockout_points = (
+            (
+                scoring.knockout_main_points or scoring.knockout_small_points
+                if rule.knockout_mode is KnockoutMode.MAIN_KO
+                else scoring.knockout_small_points
+            )
+            if variant.knockout_enabled
+            else None
+        )
+        variant.big_knockout_points = (
+            (
+                scoring.knockout_main_final_points or scoring.knockout_big_points
+                if rule.knockout_mode is KnockoutMode.MAIN_KO
+                else scoring.knockout_big_points
+            )
+            if variant.big_knockout_enabled
+            else None
+        )
+    await session.flush()
+    variants = list((await session.scalars(select(TournamentVariant))).all())
+    default_entry = (
+        await session.scalars(
+            select(EconomyOperation).where(
+                EconomyOperation.kind == EconomyOperationKind.ENTRY,
+                EconomyOperation.fee_rub == 0,
+                EconomyOperation.chips == 1,
+            )
+        )
+    ).one_or_none()
+    if default_entry is None:
+        default_entry = EconomyOperation(
+            kind=EconomyOperationKind.ENTRY,
+            fee_rub=0,
+            chips=1,
+        )
+        session.add(default_entry)
+        await session.flush()
+    for variant in variants:
+        if variant.is_legacy_unknown:
+            variant.fingerprint = tournament_variant_fingerprint(
+                TournamentVariantSpec(is_legacy_unknown=True)
+            )
+            continue
+        operation_rows = list(
+            (
+                await session.execute(
+                    select(VariantOperation, EconomyOperation)
+                    .join(
+                        EconomyOperation,
+                        EconomyOperation.id == VariantOperation.economy_operation_id,
+                    )
+                    .where(VariantOperation.variant_id == variant.id)
+                )
+            ).all()
+        )
+        if not operation_rows:
+            link = VariantOperation(
+                variant_id=variant.id,
+                economy_operation_id=default_entry.id,
+                operation_kind=EconomyOperationKind.ENTRY,
+                position=1,
+            )
+            session.add(link)
+            await session.flush()
+            operation_rows = [(link, default_entry)]
+        prize_rows = list(
+            (
+                await session.scalars(
+                    select(VariantPrizeRule)
+                    .where(VariantPrizeRule.variant_id == variant.id)
+                    .order_by(VariantPrizeRule.place)
+                )
+            ).all()
+        )
+        spec = TournamentVariantSpec(
+            operations=tuple(
+                VariantOperationSpec(
+                    EconomyOperationSpec(
+                        link.operation_kind,
+                        operation_row.fee_rub,
+                        operation_row.chips,
+                    ),
+                    link.position,
+                )
+                for link, operation_row in sorted(
+                    operation_rows,
+                    key=lambda row: (
+                        {"entry": 0, "rebuy": 1, "addon": 2}[row[0].operation_kind.value],
+                        row[0].position,
+                    ),
+                )
+            ),
+            prize_rules=tuple(
+                VariantPrizeRuleSpec(row.place, row.coefficient, row.multiplier)
+                for row in prize_rows
+            ),
+            knockout_enabled=variant.knockout_enabled,
+            knockout_points=variant.knockout_points,
+            big_knockout_enabled=variant.big_knockout_enabled,
+            big_knockout_points=variant.big_knockout_points,
+            supports_bonus_points=variant.supports_bonus_points,
+            common_prize_multiplier=variant.common_prize_multiplier,
+            is_archived=variant.is_archived,
+        )
+        variant.fingerprint = tournament_variant_fingerprint(spec)
     await session.flush()
 
 
 async def seed_weekly_templates_async(session: AsyncSession) -> None:
-    session.add_all(build_weekly_templates())
+    rows = build_weekly_templates()
+    for row in rows:
+        row.variant_id = row.tournament_type_id
+    session.add_all(rows)
     await session.flush()

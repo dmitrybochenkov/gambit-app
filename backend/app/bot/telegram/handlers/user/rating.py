@@ -84,7 +84,7 @@ async def show_rating(
                 season_id=getattr(callback_data, "season_id", 0),
                 season_page=getattr(callback_data, "season_page", 0),
             ),
-            parse_mode="Markdown",
+            parse_mode="HTML",
         )
 
 
@@ -154,7 +154,7 @@ async def show_rating_for_selected_season(
                 season_id=callback_data.season_id,
                 season_page=callback_data.season_page,
             ),
-            parse_mode="Markdown",
+            parse_mode="HTML",
         )
 
 

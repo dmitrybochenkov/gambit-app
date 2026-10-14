@@ -19,6 +19,7 @@ from app.db.models.mixins import TimestampMixin
 
 if TYPE_CHECKING:
     from app.db.models.scoring_config import ScoringConfig
+    from app.db.models.tournament_constructor import TournamentVariant
     from app.db.models.tournament_type import TournamentType
 
 
@@ -31,14 +32,19 @@ class Tournament(TimestampMixin, Base):
         nullable=False,
         index=True,
     )
-    tournament_type_id: Mapped[int] = mapped_column(
+    tournament_type_id: Mapped[int | None] = mapped_column(
         ForeignKey("tournament_types.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     scoring_config_id: Mapped[int] = mapped_column(
         ForeignKey("scoring_configs.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
+    )
+    variant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_variants.id", ondelete="RESTRICT"),
+        nullable=True,
         index=True,
     )
     date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
@@ -56,8 +62,9 @@ class Tournament(TimestampMixin, Base):
         nullable=False,
         index=True,
     )
-    tournament_type: Mapped[TournamentType] = relationship()
+    tournament_type: Mapped[TournamentType | None] = relationship()
     scoring_config: Mapped[ScoringConfig] = relationship()
+    variant: Mapped[TournamentVariant | None] = relationship(lazy="selectin")
 
     __table_args__ = (
         UniqueConstraint("date", name="uq_tournaments_date"),

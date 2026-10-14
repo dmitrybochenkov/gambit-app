@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.common.clock import Clock, club_clock
 from app.config import settings
-from app.db.models import Tournament, TournamentType, WeeklyTournamentTemplate
+from app.db.models import (
+    Tournament,
+    WeeklyTournamentTemplate,
+)
 from app.db.models.enums import TournamentStatus
-from app.db.repositories.scoring_config_repository import ScoringConfigRepository
 from app.db.repositories.season_repository import SeasonRepository
 from app.db.repositories.tournament_registration_repository import (
     TournamentRegistrationRepository,
@@ -21,7 +23,12 @@ from app.db.repositories.tournament_type_repository import (
     TournamentTypeConfigRecord,
     TournamentTypeRepository,
 )
+from app.db.repositories.tournament_variant_repository import (
+    TournamentVariantRecord,
+    TournamentVariantRepository,
+)
 from app.db.session import SessionFactory
+from app.domain.tournament_constructor import EconomyOperationKind
 from app.domain.tournament_day import resolve_tournament_day
 from app.services.access_policy import access_policy
 from app.services.dto.schedules import TournamentRebuyView
@@ -48,6 +55,7 @@ from app.services.dto.tournaments import (
     TournamentEconomyView,
     TournamentFormatAvailabilityResultView,
     TournamentFormatView,
+    TournamentPrizeRuleView,
     TournamentRulesView,
     TournamentView,
     WeeklyTemplateDayView,
@@ -55,7 +63,8 @@ from app.services.dto.tournaments import (
     WeeklyTemplateView,
 )
 from app.services.pagination import pagination_service
-from app.services.tournament_service import tournament_view
+from app.services.tournament_runtime_rules import tournament_runtime_rules_resolver
+from app.services.tournament_service import build_tournament_schedule_details, tournament_view
 from app.services.weekday_tournament_rotation import (
     WeekdayTournamentRotation,
     weekday_tournament_rotation,
@@ -113,7 +122,7 @@ SUPERADMIN_OPEN_TOURNAMENT_PAGE_SIZE = 6
 @dataclass(frozen=True)
 class WeeklyTournamentPlanItem:
     date: date
-    tournament_type_id: int
+    variant_id: int
 
 
 @dataclass(frozen=True)
@@ -125,19 +134,19 @@ class WeeklyTournamentPlan:
         cls,
         *,
         target_dates: tuple[date, ...],
-        tournament_type_ids: tuple[int, ...],
+        variant_ids: tuple[int, ...],
     ) -> WeeklyTournamentPlan:
-        if len(target_dates) != len(tournament_type_ids):
+        if len(target_dates) != len(variant_ids):
             raise CalendarWeeklyPlanIntegrityError
         plan = cls(
             tournaments=tuple(
                 WeeklyTournamentPlanItem(
                     date=tournament_date,
-                    tournament_type_id=tournament_type_id,
+                    variant_id=variant_id,
                 )
-                for tournament_date, tournament_type_id in zip(
+                for tournament_date, variant_id in zip(
                     target_dates,
-                    tournament_type_ids,
+                    variant_ids,
                     strict=True,
                 )
             )
@@ -247,29 +256,28 @@ class TournamentPlanningService:
         self,
         actor_user_id: int,
         *,
-        selected_tournament_type_ids: tuple[int, ...],
+        selected_variant_ids: tuple[int, ...],
     ) -> list[TournamentCalendarTypeOptionView]:
         async with self.session_factory() as session:
             await access_policy.require_superadmin(session, actor_user_id)
-            selected = set(selected_tournament_type_ids)
+            selected = set(selected_variant_ids)
             return [
                 option
                 for option in await self._calendar_type_options(session)
-                if option.id not in selected
+                if option.variant_id not in selected
             ]
 
     async def replace_weekly_template(
         self,
         actor_user_id: int,
         *,
-        tournament_type_ids_by_weekday: dict[int, tuple[int, ...]],
+        variant_ids_by_weekday: dict[int, tuple[int, ...]],
     ) -> WeeklyTemplateView:
         async with self.session_factory() as session:
             try:
                 await access_policy.require_superadmin(session, actor_user_id)
                 normalized = {
-                    weekday: tuple(type_ids)
-                    for weekday, type_ids in tournament_type_ids_by_weekday.items()
+                    weekday: tuple(type_ids) for weekday, type_ids in variant_ids_by_weekday.items()
                 }
                 if any(weekday not in range(7) for weekday in normalized):
                     raise WeeklyTemplateInvalidError
@@ -281,32 +289,38 @@ class TournamentPlanningService:
                 repository = TournamentRepository(session)
                 current = await repository.list_active_weekly_templates()
                 current_ids_by_weekday = {
-                    weekday: {row.tournament_type_id for row in current if row.weekday == weekday}
+                    weekday: {row.variant_id for row in current if row.weekday == weekday}
                     for weekday in range(7)
                 }
-                type_repository = TournamentTypeRepository(session)
-                creatable_ids = {item.id for item in await self._calendar_type_options(session)}
+                creatable_ids = {
+                    item.variant_id for item in await self._calendar_type_options(session)
+                }
                 for weekday, type_ids in normalized.items():
-                    for tournament_type_id in type_ids:
-                        tournament_type = await type_repository.get_by_id(tournament_type_id)
-                        if tournament_type is None:
+                    for variant_id in type_ids:
+                        if (
+                            await TournamentVariantRepository(session).get_record(variant_id)
+                            is None
+                        ):
                             raise WeeklyTemplateInvalidError
                         if (
-                            tournament_type_id not in creatable_ids
-                            and tournament_type_id not in current_ids_by_weekday[weekday]
+                            variant_id not in creatable_ids
+                            and variant_id not in current_ids_by_weekday[weekday]
                         ):
                             raise WeeklyTemplateTournamentTypeNotAllowedError
 
-                rows = [
-                    WeeklyTournamentTemplate(
-                        weekday=weekday,
-                        tournament_type_id=tournament_type_id,
-                        rotation_order=index,
-                        is_active=True,
-                    )
-                    for weekday in range(7)
-                    for index, tournament_type_id in enumerate(normalized.get(weekday, ()), start=1)
-                ]
+                rows = []
+                for weekday in range(7):
+                    for index, variant_id in enumerate(normalized.get(weekday, ()), start=1):
+                        variant = await self._require_selectable_variant(session, variant_id)
+                        rows.append(
+                            WeeklyTournamentTemplate(
+                                weekday=weekday,
+                                tournament_type_id=None,
+                                variant_id=variant.variant.id,
+                                rotation_order=index,
+                                is_active=True,
+                            )
+                        )
                 await repository.replace_active_weekly_templates(rows)
                 await session.flush()
                 view = await self._weekly_template_view(session)
@@ -319,31 +333,28 @@ class TournamentPlanningService:
     async def list_tournament_formats(self, actor_user_id: int) -> list[TournamentFormatView]:
         async with self.session_factory() as session:
             await access_policy.require_superadmin(session, actor_user_id)
-            rows = await TournamentTypeRepository(session).list_active_real_types()
-            return _sort_tournament_type_views([self._tournament_format_view(row) for row in rows])
+            repository = TournamentVariantRepository(session)
+            rows = await repository.list_real_records()
+            return _sort_tournament_type_views(
+                [await _variant_tournament_format_view(repository, row) for row in rows]
+            )
 
     async def get_tournament_format(
         self,
         actor_user_id: int,
-        tournament_type_id: int,
+        variant_id: int,
     ) -> TournamentFormatAvailabilityResultView:
         async with self.session_factory() as session:
             await access_policy.require_superadmin(session, actor_user_id)
-            type_repository = TournamentTypeRepository(session)
-            config = await type_repository.get_config(tournament_type_id)
-            if config is None or config.tournament_type.code == LEGACY_UNKNOWN_TOURNAMENT_TYPE_CODE:
+            variant_repository = TournamentVariantRepository(session)
+            record = await variant_repository.get_record(variant_id)
+            if record is None or record.variant.is_legacy_unknown:
                 raise CalendarTournamentTypeNotFoundError
             templates = await TournamentRepository(session).list_active_weekly_templates()
             return TournamentFormatAvailabilityResultView(
-                tournament_format=_tournament_format_detail_view(config),
+                tournament_format=await _variant_tournament_format_view(variant_repository, record),
                 affected_weekdays=tuple(
-                    sorted(
-                        {
-                            row.weekday
-                            for row in templates
-                            if row.tournament_type_id == tournament_type_id
-                        }
-                    )
+                    sorted({row.weekday for row in templates if row.variant_id == variant_id})
                 ),
             )
 
@@ -351,38 +362,32 @@ class TournamentPlanningService:
         self,
         actor_user_id: int,
         *,
-        tournament_type_id: int,
+        variant_id: int,
         is_creatable: bool,
     ) -> TournamentFormatAvailabilityResultView:
         async with self.session_factory() as session:
             try:
                 await access_policy.require_superadmin(session, actor_user_id)
-                type_repository = TournamentTypeRepository(session)
-                tournament_type = await type_repository.get_by_id(tournament_type_id)
-                if (
-                    tournament_type is None
-                    or tournament_type.code == LEGACY_UNKNOWN_TOURNAMENT_TYPE_CODE
-                ):
+                variant_repository = TournamentVariantRepository(session)
+                record = await variant_repository.get_record(variant_id)
+                if record is None or record.variant.is_legacy_unknown:
                     raise CalendarTournamentTypeNotFoundError
                 repository = TournamentRepository(session)
                 templates = await repository.list_active_weekly_templates()
                 affected_weekdays = tuple(
-                    sorted(
-                        {
-                            row.weekday
-                            for row in templates
-                            if row.tournament_type_id == tournament_type_id
-                        }
-                    )
+                    sorted({row.weekday for row in templates if row.variant_id == variant_id})
                 )
-                tournament_type.is_creatable = is_creatable
+                if not await variant_repository.set_archived(
+                    variant_id,
+                    is_archived=not is_creatable,
+                ):
+                    raise CalendarTournamentTypeNotFoundError
                 if not is_creatable and affected_weekdays:
                     remaining_by_weekday = {
                         weekday: [
                             row
                             for row in templates
-                            if row.weekday == weekday
-                            and row.tournament_type_id != tournament_type_id
+                            if row.weekday == weekday and row.variant_id != variant_id
                         ]
                         for weekday in range(7)
                     }
@@ -390,6 +395,7 @@ class TournamentPlanningService:
                         WeeklyTournamentTemplate(
                             weekday=weekday,
                             tournament_type_id=row.tournament_type_id,
+                            variant_id=row.variant_id,
                             rotation_order=index,
                             is_active=True,
                         )
@@ -401,11 +407,13 @@ class TournamentPlanningService:
                     ]
                     await repository.replace_active_weekly_templates(replacement)
                 await session.flush()
-                updated_config = await type_repository.get_config(tournament_type_id)
-                if updated_config is None:
+                updated = await variant_repository.get_record(variant_id)
+                if updated is None:
                     raise CalendarTournamentTypeNotFoundError
                 view = TournamentFormatAvailabilityResultView(
-                    tournament_format=_tournament_format_detail_view(updated_config),
+                    tournament_format=await _variant_tournament_format_view(
+                        variant_repository, updated
+                    ),
                     affected_weekdays=affected_weekdays,
                 )
                 await session.commit()
@@ -420,19 +428,30 @@ class TournamentPlanningService:
         *,
         year: int,
         month: int,
-        tournament_type_id: int,
+        variant_id: int = 0,
+        tournament_type_id: int = 0,
     ) -> TournamentCalendarFormatDetailView:
         async with self.session_factory() as session:
             await access_policy.require_superadmin(session, actor_user_id)
             month_view = await self._calendar_month_view(session, year, month)
-            if tournament_type_id not in {
-                tournament_type.id for tournament_type in month_view.tournament_types
-            }:
+            identities = {
+                (item.variant_id or 0, item.tournament_type_id or 0)
+                for item in month_view.tournament_types
+            }
+            if (variant_id, tournament_type_id) not in identities:
                 raise CalendarTournamentTypeNotFoundError
-            config = await TournamentTypeRepository(session).get_config(tournament_type_id)
-            if config is None:
-                raise CalendarTournamentTypeNotFoundError
-            return _calendar_format_detail_view(config)
+            if variant_id > 0 and tournament_type_id == 0:
+                repository = TournamentVariantRepository(session)
+                record = await repository.get_record(variant_id)
+                if record is None:
+                    raise CalendarTournamentTypeNotFoundError
+                return await _variant_format_detail_view(repository, record)
+            if tournament_type_id > 0 and variant_id == 0:
+                config = await TournamentTypeRepository(session).get_config(tournament_type_id)
+                if config is None:
+                    raise CalendarTournamentTypeNotFoundError
+                return _legacy_format_detail_view(config)
+            raise CalendarTournamentTypeNotFoundError
 
     async def get_calendar_tournament_detail(
         self,
@@ -444,22 +463,17 @@ class TournamentPlanningService:
             tournament = await TournamentRepository(session).get_by_id(tournament_id)
             if tournament is None:
                 raise CalendarTournamentNotFoundError
-            config = await TournamentTypeRepository(session).get_config(
-                tournament.tournament_type_id
-            )
-            scoring = await ScoringConfigRepository(session).get_by_id(tournament.scoring_config_id)
-            if config is None or scoring is None:
-                raise CalendarTournamentNotFoundError
-            detail = _calendar_format_detail_view(config)
+            details = await build_tournament_schedule_details(session, tournament)
+            rules = await tournament_runtime_rules_resolver.load(session, tournament)
             return TournamentCalendarTournamentDetailView(
                 tournament=tournament_view(tournament),
-                description=detail.description,
-                economy=detail.economy,
-                rules=detail.rules,
-                knockout_small_points=scoring.knockout_small_points,
-                knockout_big_points=scoring.knockout_big_points,
-                knockout_main_points=scoring.knockout_main_points,
-                knockout_main_final_points=scoring.knockout_main_final_points,
+                description=details.description,
+                economy=details.economy,
+                rules=details.rules,
+                knockout_small_points=int(rules.knockout_points or 0),
+                knockout_big_points=int(rules.big_knockout_points or 0),
+                knockout_main_points=None,
+                knockout_main_final_points=None,
             )
 
     async def get_calendar_create_preview(
@@ -467,13 +481,13 @@ class TournamentPlanningService:
         actor_user_id: int,
         *,
         tournament_date: date,
-        tournament_type_id: int,
+        variant_id: int,
     ) -> TournamentCalendarCreatePreviewView:
         async with self.session_factory() as session:
             await access_policy.require_superadmin(session, actor_user_id)
             if await TournamentRepository(session).exists_for_date(tournament_date):
                 raise CalendarTournamentDateAlreadyExistsError
-            tournament_type = await self._calendar_type_option(session, tournament_type_id)
+            tournament_type = await self._calendar_type_option(session, variant_id)
             return TournamentCalendarCreatePreviewView(
                 tournament_date=tournament_date,
                 tournament_type=tournament_type,
@@ -484,22 +498,24 @@ class TournamentPlanningService:
         actor_user_id: int,
         *,
         tournament_date: date,
-        tournament_type_id: int,
+        variant_id: int,
     ) -> TournamentView:
         async with self.session_factory() as session:
             try:
                 await access_policy.require_superadmin(session, actor_user_id)
                 if await TournamentRepository(session).exists_for_date(tournament_date):
                     raise CalendarTournamentDateAlreadyExistsError
-                tournament_type = await self._calendar_type_option(session, tournament_type_id)
+                tournament_type = await self._calendar_type_option(session, variant_id)
+                variant = await self._require_selectable_variant(session, variant_id)
                 season = await SeasonRepository(session).get_for_date(tournament_date)
                 if season is None:
                     raise CalendarWeeklyPlanIntegrityError
                 tournament = await TournamentRepository(session).add(
                     Tournament(
                         season_id=season.id,
-                        tournament_type_id=tournament_type_id,
+                        tournament_type_id=None,
                         scoring_config_id=season.scoring_config_id,
+                        variant_id=variant.variant.id,
                         date=tournament_date,
                         status=TournamentStatus.ACTIVE,
                         registration_open=False,
@@ -508,7 +524,8 @@ class TournamentPlanningService:
                 view = TournamentView(
                     id=tournament.id,
                     date=tournament.date,
-                    tournament_type_id=tournament.tournament_type_id,
+                    variant_id=variant.variant.id,
+                    tournament_type_id=None,
                     tournament_type_name=tournament_type.name,
                     tournament_type_code=tournament_type.code,
                     tournament_type_calendar_code=tournament_type.calendar_code,
@@ -568,7 +585,7 @@ class TournamentPlanningService:
                 tournaments=tuple(
                     TournamentCalendarDraftItem(
                         tournament_date=item.tournament_date,
-                        tournament_type_id=item.tournament_type.id,
+                        variant_id=item.tournament_type.variant_id,
                     )
                     for item in preview.tournaments
                 ),
@@ -613,7 +630,7 @@ class TournamentPlanningService:
                 requested_dates = tuple(item.tournament_date for item in requested_items)
                 if not requested_dates or len(requested_dates) != len(set(requested_dates)):
                     raise CalendarAutofillDraftInvalidError
-                if any(item.tournament_type_id <= 0 for item in requested_items):
+                if any(item.variant_id <= 0 for item in requested_items):
                     raise CalendarAutofillDraftInvalidError
                 if any(item_date not in authoritative_dates for item_date in requested_dates):
                     raise CalendarAutofillDraftInvalidError
@@ -623,15 +640,17 @@ class TournamentPlanningService:
                     if await repository.exists_for_date(tournament_date):
                         raise CalendarTournamentDateAlreadyExistsError
 
-                creatable_ids = {option.id for option in await self._calendar_type_options(session)}
+                creatable_ids = {
+                    option.variant_id for option in await self._calendar_type_options(session)
+                }
                 if not allow_existing_template_types and any(
-                    item.tournament_type_id not in creatable_ids for item in requested_items
+                    item.variant_id not in creatable_ids for item in requested_items
                 ):
                     raise CalendarTournamentTypeNotFoundError
 
                 plan = WeeklyTournamentPlan.create(
                     target_dates=requested_dates,
-                    tournament_type_ids=tuple(item.tournament_type_id for item in requested_items),
+                    variant_ids=tuple(item.variant_id for item in requested_items),
                 )
                 preview = await self._autofill_preview(
                     session,
@@ -644,11 +663,13 @@ class TournamentPlanningService:
                     season = await season_repository.get_for_date(item.date)
                     if season is None:
                         raise CalendarWeeklyPlanIntegrityError
+                    variant = await self._require_selectable_variant(session, item.variant_id)
                     await repository.add(
                         Tournament(
                             season_id=season.id,
-                            tournament_type_id=item.tournament_type_id,
+                            tournament_type_id=None,
                             scoring_config_id=season.scoring_config_id,
+                            variant_id=variant.variant.id,
                             date=item.date,
                             status=TournamentStatus.ACTIVE,
                             registration_open=False,
@@ -729,12 +750,12 @@ class TournamentPlanningService:
         actor_user_id: int,
         *,
         tournament_id: int,
-        new_tournament_type_id: int,
+        new_variant_id: int,
     ) -> TournamentCalendarTypeChangePreviewView:
         async with self.session_factory() as session:
             await access_policy.require_superadmin(session, actor_user_id)
             tournament = await self._require_future_calendar_tournament(session, tournament_id)
-            tournament_type = await self._calendar_type_option(session, new_tournament_type_id)
+            tournament_type = await self._calendar_type_option(session, new_variant_id)
             return TournamentCalendarTypeChangePreviewView(
                 tournament=tournament_view(tournament),
                 new_type=tournament_type,
@@ -745,7 +766,7 @@ class TournamentPlanningService:
         actor_user_id: int,
         *,
         tournament_id: int,
-        new_tournament_type_id: int,
+        new_variant_id: int,
     ) -> TournamentView:
         async with self.session_factory() as session:
             try:
@@ -755,14 +776,17 @@ class TournamentPlanningService:
                     raise CalendarTournamentNotEditableError
                 tournament_type = await self._calendar_type_option(
                     session,
-                    new_tournament_type_id,
+                    new_variant_id,
                 )
-                tournament.tournament_type_id = new_tournament_type_id
+                variant = await self._require_selectable_variant(session, new_variant_id)
+                tournament.variant_id = variant.variant.id
+                tournament.tournament_type_id = None
                 await session.commit()
                 return TournamentView(
                     id=tournament.id,
                     date=tournament.date,
-                    tournament_type_id=tournament.tournament_type_id,
+                    variant_id=variant.variant.id,
+                    tournament_type_id=None,
                     tournament_type_name=tournament_type.name,
                     tournament_type_code=tournament_type.code,
                     tournament_type_calendar_code=tournament_type.calendar_code,
@@ -938,48 +962,47 @@ class TournamentPlanningService:
         self,
         session: AsyncSession,
     ) -> list[TournamentCalendarTypeOptionView]:
-        return _sort_tournament_type_views(
+        records = await TournamentVariantRepository(session).list_selectable()
+        return sorted(
             [
                 TournamentCalendarTypeOptionView(
-                    id=tournament_type.id,
-                    code=tournament_type.code,
-                    name=tournament_type.name,
-                    calendar_code=tournament_type.calendar_code,
+                    variant_id=record.variant.id,
+                    code=_variant_code(record),
+                    name=record.tournament_type.name,
+                    calendar_code=(
+                        f"{record.tournament_type.calendar_prefix}{record.variant.variant_number}"
+                    ),
                 )
-                for tournament_type in (
-                    await TournamentTypeRepository(session).list_creatable_real_types()
-                )
-            ]
+                for record in records
+            ],
+            key=lambda item: (
+                item.display_name.casefold(),
+                item.code.casefold(),
+                item.variant_id,
+            ),
         )
+
+    async def _require_selectable_variant(self, session: AsyncSession, variant_id: int):
+        record = await TournamentVariantRepository(session).get_record(variant_id)
+        if (
+            record is None
+            or record.variant.is_archived
+            or record.variant.is_legacy_unknown
+            or record.tournament_type.is_archived
+        ):
+            raise CalendarTournamentTypeNotFoundError
+        return record
 
     async def _calendar_type_option(
         self,
         session: AsyncSession,
-        tournament_type_id: int,
+        variant_id: int,
     ) -> TournamentCalendarTypeOptionView:
         options = await self._calendar_type_options(session)
         for option in options:
-            if option.id == tournament_type_id:
+            if option.variant_id == variant_id:
                 return option
         raise CalendarTournamentTypeNotFoundError
-
-    async def _calendar_real_type_option(
-        self,
-        session: AsyncSession,
-        tournament_type_id: int,
-    ) -> TournamentCalendarTypeOptionView:
-        config = await TournamentTypeRepository(session).get_real_config(
-            tournament_type_id,
-            legacy_unknown_code=LEGACY_UNKNOWN_TOURNAMENT_TYPE_CODE,
-        )
-        if config is None:
-            raise CalendarTournamentTypeNotFoundError
-        return TournamentCalendarTypeOptionView(
-            id=config.tournament_type.id,
-            code=config.tournament_type.code,
-            name=config.tournament_type.name,
-            calendar_code=config.tournament_type.calendar_code,
-        )
 
     async def _autofill_preview(
         self,
@@ -991,10 +1014,7 @@ class TournamentPlanningService:
     ) -> TournamentCalendarAutofillPreviewView:
         items = []
         for item in plan.tournaments:
-            tournament_type = await self._calendar_real_type_option(
-                session,
-                item.tournament_type_id,
-            )
+            tournament_type = await self._calendar_type_option(session, item.variant_id)
             items.append(
                 TournamentCalendarCreatePreviewView(
                     tournament_date=item.date,
@@ -1038,15 +1058,13 @@ class TournamentPlanningService:
         for tournament_date in target_dates:
             if await tournament_repository.exists_for_date(tournament_date):
                 raise CalendarTournamentDateAlreadyExistsError
-        planned_dates, tournament_type_ids = await self._default_weekly_tournament_type_ids(
-            session, target_dates
-        )
+        planned_dates, variant_ids = await self._default_weekly_variant_ids(session, target_dates)
         return WeeklyTournamentPlan.create(
             target_dates=planned_dates,
-            tournament_type_ids=tournament_type_ids,
+            variant_ids=variant_ids,
         )
 
-    async def _default_weekly_tournament_type_ids(
+    async def _default_weekly_variant_ids(
         self,
         session: AsyncSession,
         target_dates: tuple[date, ...],
@@ -1061,65 +1079,58 @@ class TournamentPlanningService:
             raise CalendarDefaultTournamentTypeNotFoundError
 
         planned_dates: list[date] = []
-        tournament_type_ids: list[int] = []
+        variant_ids: list[int] = []
         for target_date in target_dates:
             weekday_templates = templates_by_weekday[target_date.weekday()]
             if not weekday_templates:
                 continue
-            rotation_codes = rotation_codes_for_templates(weekday_templates)
-            selected_code = (
-                rotation_codes[0]
-                if len(rotation_codes) == 1
-                else await self._default_rotation_tournament_type_code(
-                    repository,
-                    target_date,
-                    rotation_codes,
+            rotation_ids = tuple(
+                template.variant_id for template in weekday_templates if template.variant_id
+            )
+            if len(rotation_ids) != len(weekday_templates):
+                raise CalendarDefaultTournamentTypeNotFoundError
+            latest = await repository.get_latest_variant_tournament_before(
+                target_date, rotation_ids
+            )
+            selected_variant_id = (
+                rotation_ids[0]
+                if len(rotation_ids) == 1
+                else (
+                    self.weekday_rotation.next_code_after(
+                        str(latest.variant_id), tuple(str(item) for item in rotation_ids)
+                    )
+                    if latest is not None
+                    else self.weekday_rotation.fallback_code_for(
+                        target_date, tuple(str(item) for item in rotation_ids)
+                    )
                 )
             )
             template = next(
-                (item for item in weekday_templates if item.tournament_type.code == selected_code),
+                (item for item in weekday_templates if item.variant_id == int(selected_variant_id)),
                 None,
             )
             if template is None:
                 raise CalendarDefaultTournamentTypeNotFoundError
             planned_dates.append(target_date)
-            tournament_type_ids.append(template.tournament_type_id)
+            variant_ids.append(template.variant_id)
 
         if not planned_dates:
             raise CalendarDefaultTournamentTypeNotFoundError
-        return tuple(planned_dates), tuple(tournament_type_ids)
-
-    async def _default_rotation_tournament_type_code(
-        self,
-        repository: TournamentRepository,
-        target_date: date,
-        rotation_codes: tuple[str, ...],
-    ) -> str:
-        latest = await repository.get_latest_rotation_tournament_before(
-            target_date,
-            rotation_codes,
-        )
-        if latest is not None and latest.tournament_type is not None:
-            return self.weekday_rotation.next_code_after(
-                latest.tournament_type.code,
-                rotation_codes,
-            )
-        return self.weekday_rotation.fallback_code_for(target_date, rotation_codes)
+        return tuple(planned_dates), tuple(variant_ids)
 
     async def _weekly_template_view(self, session: AsyncSession) -> WeeklyTemplateView:
         rows = await TournamentRepository(session).list_active_weekly_templates()
+        variant_records = {
+            row.variant_id: await TournamentVariantRepository(session).get_record(row.variant_id)
+            for row in rows
+            if row.variant_id is not None
+        }
         return WeeklyTemplateView(
             days=tuple(
                 WeeklyTemplateDayView(
                     weekday=weekday,
                     tournament_types=tuple(
-                        WeeklyTemplateTypeView(
-                            id=row.tournament_type.id,
-                            code=row.tournament_type.code,
-                            name=row.tournament_type.name,
-                            calendar_code=row.tournament_type.calendar_code,
-                            is_creatable=row.tournament_type.is_creatable,
-                        )
+                        _weekly_template_type_view(row, variant_records.get(row.variant_id))
                         for row in rows
                         if row.weekday == weekday
                     ),
@@ -1128,26 +1139,96 @@ class TournamentPlanningService:
             )
         )
 
-    @staticmethod
-    def _tournament_format_view(tournament_type: TournamentType) -> TournamentFormatView:
-        return TournamentFormatView(
-            id=tournament_type.id,
-            code=tournament_type.code,
-            name=tournament_type.name,
-            calendar_code=tournament_type.calendar_code,
-            is_creatable=tournament_type.is_creatable,
-        )
+
+async def _variant_format_detail_view(
+    repository: TournamentVariantRepository,
+    record: TournamentVariantRecord,
+) -> TournamentCalendarFormatDetailView:
+    spec = await repository.get_spec(record.variant.id)
+    if spec is None or spec.is_legacy_unknown:
+        raise CalendarTournamentTypeNotFoundError
+    entry = next(
+        (
+            item.operation
+            for item in spec.operations
+            if item.operation.kind is EconomyOperationKind.ENTRY
+        ),
+        None,
+    )
+    addon = next(
+        (
+            item.operation
+            for item in spec.operations
+            if item.operation.kind is EconomyOperationKind.ADDON
+        ),
+        None,
+    )
+    rebuys = sorted(
+        (item for item in spec.operations if item.operation.kind is EconomyOperationKind.REBUY),
+        key=lambda item: item.position,
+    )
+    if entry is None:
+        raise CalendarTournamentTypeNotFoundError
+    prize_rules = tuple(
+        TournamentPrizeRuleView(rule.place, rule.coefficient, rule.multiplier)
+        for rule in sorted(spec.prize_rules, key=lambda item: item.place)
+    )
+    multiplied = tuple(rule for rule in prize_rules if rule.multiplier != 1)
+    shared_multiplier = (
+        multiplied[0].multiplier
+        if multiplied and all(rule.multiplier == multiplied[0].multiplier for rule in multiplied)
+        else 1
+    )
+    return TournamentCalendarFormatDetailView(
+        variant_id=record.variant.id,
+        tournament_type_id=None,
+        code=_variant_code(record),
+        name=record.tournament_type.name,
+        calendar_code=f"{record.tournament_type.calendar_prefix}{record.variant.variant_number}",
+        is_creatable=not record.variant.is_archived and not record.tournament_type.is_archived,
+        description=record.tournament_type.description,
+        economy=TournamentEconomyView(
+            entry_fee=entry.fee_rub,
+            entry_stack=entry.chips,
+            addon_fee=addon.fee_rub if addon is not None else 0,
+            addon_stack=addon.chips if addon is not None else 0,
+            rebuys=[
+                TournamentRebuyView(
+                    fee=item.operation.fee_rub,
+                    stack=item.operation.chips,
+                )
+                for item in rebuys
+            ],
+        ),
+        rules=TournamentRulesView(
+            points_multiplier=spec.common_prize_multiplier,
+            prize_place_multiplier=shared_multiplier,
+            prize_place_multiplier_places=(
+                ",".join(str(rule.place) for rule in multiplied) if shared_multiplier != 1 else None
+            ),
+            knockout_mode=(
+                "small_big"
+                if spec.big_knockout_enabled
+                else "small"
+                if spec.knockout_enabled
+                else "none"
+            ),
+            supports_bonus_points=spec.supports_bonus_points,
+            prize_rules=prize_rules,
+        ),
+    )
 
 
-def _calendar_format_detail_view(
+def _legacy_format_detail_view(
     config: TournamentTypeConfigRecord,
 ) -> TournamentCalendarFormatDetailView:
     return TournamentCalendarFormatDetailView(
-        id=config.tournament_type.id,
+        variant_id=None,
+        tournament_type_id=config.tournament_type.id,
         code=config.tournament_type.code,
         name=config.tournament_type.name,
         calendar_code=config.tournament_type.calendar_code,
-        is_creatable=config.tournament_type.is_creatable,
+        is_creatable=False,
         description=config.tournament_type.description,
         economy=(
             TournamentEconomyView(
@@ -1176,10 +1257,13 @@ def _calendar_format_detail_view(
     )
 
 
-def _tournament_format_detail_view(config: TournamentTypeConfigRecord) -> TournamentFormatView:
-    detail = _calendar_format_detail_view(config)
+async def _variant_tournament_format_view(
+    repository: TournamentVariantRepository,
+    record: TournamentVariantRecord,
+) -> TournamentFormatView:
+    detail = await _variant_format_detail_view(repository, record)
     return TournamentFormatView(
-        id=detail.id,
+        id=record.variant.id,
         code=detail.code,
         name=detail.name,
         calendar_code=detail.calendar_code,
@@ -1190,22 +1274,59 @@ def _tournament_format_detail_view(config: TournamentTypeConfigRecord) -> Tourna
     )
 
 
+def _weekly_template_type_view(
+    row: WeeklyTournamentTemplate,
+    record: TournamentVariantRecord | None,
+) -> WeeklyTemplateTypeView:
+    if record is None:
+        raise CalendarDefaultTournamentTypeNotFoundError
+    return WeeklyTemplateTypeView(
+        variant_id=record.variant.id,
+        code=_variant_code(record),
+        name=record.tournament_type.name,
+        calendar_code=(f"{record.tournament_type.calendar_prefix}{record.variant.variant_number}"),
+        is_creatable=not record.variant.is_archived and not record.tournament_type.is_archived,
+    )
+
+
+def _variant_code(record: TournamentVariantRecord) -> str:
+    return f"{record.tournament_type.calendar_prefix}{record.variant.variant_number}"
+
+
 def _calendar_month_tournament_types(
     tournaments: list[Tournament],
 ) -> tuple[TournamentCalendarMonthTypeView, ...]:
-    seen_type_ids: set[int] = set()
+    seen_identities: set[tuple[str, int]] = set()
     items: list[TournamentCalendarMonthTypeView] = []
     for tournament in sorted(tournaments, key=lambda item: (item.date, item.id)):
-        tournament_type = tournament.tournament_type
-        if tournament_type.id in seen_type_ids:
+        variant = tournament.variant
+        if variant is None:
+            legacy_type = tournament.tournament_type
+            identity = ("legacy", legacy_type.id) if legacy_type is not None else None
+            if legacy_type is None or identity in seen_identities:
+                continue
+            seen_identities.add(identity)
+            items.append(
+                TournamentCalendarMonthTypeView(
+                    variant_id=None,
+                    tournament_type_id=legacy_type.id,
+                    name=legacy_type.name,
+                    short_name=legacy_type.short_name,
+                    calendar_code=legacy_type.calendar_code,
+                )
+            )
             continue
-        seen_type_ids.add(tournament_type.id)
+        identity = ("variant", variant.id)
+        if variant.tournament_type is None or identity in seen_identities:
+            continue
+        seen_identities.add(identity)
         items.append(
             TournamentCalendarMonthTypeView(
-                id=tournament_type.id,
-                name=tournament_type.name,
-                short_name=tournament_type.short_name,
-                calendar_code=tournament_type.calendar_code,
+                variant_id=variant.id,
+                tournament_type_id=None,
+                name=variant.tournament_type.name,
+                short_name=variant.tournament_type.name,
+                calendar_code=f"{variant.tournament_type.calendar_prefix}{variant.variant_number}",
             )
         )
     return tuple(items)
@@ -1218,26 +1339,6 @@ def _sort_tournament_type_views[T: TournamentCalendarTypeOptionView | Tournament
         tournament_types,
         key=lambda item: (item.display_name.casefold(), item.code.casefold(), item.id),
     )
-
-
-def rotation_codes_for_templates(
-    templates: list[WeeklyTournamentTemplate],
-) -> tuple[str, ...]:
-    if len(templates) == 1:
-        code = templates[0].tournament_type.code
-        if code == LEGACY_UNKNOWN_TOURNAMENT_TYPE_CODE:
-            raise CalendarDefaultTournamentTypeNotFoundError
-        return (code,)
-    rotation_templates = sorted(
-        templates,
-        key=lambda template: template.rotation_order or 0,
-    )
-    if any(template.rotation_order is None for template in rotation_templates):
-        raise CalendarDefaultTournamentTypeNotFoundError
-    codes = tuple(template.tournament_type.code for template in rotation_templates)
-    if not codes or LEGACY_UNKNOWN_TOURNAMENT_TYPE_CODE in codes:
-        raise CalendarDefaultTournamentTypeNotFoundError
-    return codes
 
 
 tournament_planning_service = TournamentPlanningService(SessionFactory)

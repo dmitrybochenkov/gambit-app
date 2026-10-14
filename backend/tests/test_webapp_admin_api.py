@@ -831,21 +831,21 @@ async def test_superadmin_planning_create_edit_approve_and_delete(
         f"{base}/calendar?year=2026&month=9",
         headers=auth_headers(200),
     )
-    types = await client.get(f"{base}/tournament-types", headers=auth_headers(200))
+    types = await client.get(f"{base}/variants", headers=auth_headers(200))
     preview = await client.post(
         f"{base}/tournaments/preview",
         headers=auth_headers(200),
-        json={"tournament_date": target_date.isoformat(), "tournament_type_id": original_type_id},
+        json={"tournament_date": target_date.isoformat(), "variant_id": original_type_id},
     )
     created = await client.post(
         f"{base}/tournaments",
         headers=auth_headers(200),
-        json={"tournament_date": target_date.isoformat(), "tournament_type_id": original_type_id},
+        json={"tournament_date": target_date.isoformat(), "variant_id": original_type_id},
     )
     duplicate = await client.post(
         f"{base}/tournaments",
         headers=auth_headers(200),
-        json={"tournament_date": target_date.isoformat(), "tournament_type_id": original_type_id},
+        json={"tournament_date": target_date.isoformat(), "variant_id": original_type_id},
     )
 
     assert month.status_code == 200
@@ -859,10 +859,10 @@ async def test_superadmin_planning_create_edit_approve_and_delete(
     changed = await client.patch(
         f"{base}/tournaments/{tournament_id}/type",
         headers=auth_headers(200),
-        json={"tournament_type_id": replacement_type_id},
+        json={"variant_id": replacement_type_id},
     )
     assert changed.status_code == 200
-    assert changed.json()["tournament_type_code"] == "bounty_v3"
+    assert changed.json()["tournament_type_code"] == "B31"
     assert changed.json()["date"] == target_date.isoformat()
     assert changed.json()["registration_open"] is False
 

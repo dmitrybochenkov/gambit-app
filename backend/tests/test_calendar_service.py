@@ -26,6 +26,7 @@ from app.db.models import (
     TournamentResult,
     TournamentType,
     TournamentTypeRule,
+    TournamentVariant,
     User,
     WeeklyTournamentTemplate,
 )
@@ -92,27 +93,33 @@ async def seed_calendar_data(session_factory: async_sessionmaker) -> None:
                 WeeklyTournamentTemplate(
                     weekday=2,
                     tournament_type_id=tournament_type_id("bounty_v3"),
+                    variant_id=tournament_type_id("bounty_v3"),
                 ),
                 WeeklyTournamentTemplate(
                     weekday=3,
                     tournament_type_id=tournament_type_id("freeroll"),
+                    variant_id=tournament_type_id("freeroll"),
                 ),
                 WeeklyTournamentTemplate(
                     weekday=4,
                     tournament_type_id=tournament_type_id("freezeout_v2"),
+                    variant_id=tournament_type_id("freezeout_v2"),
                 ),
                 WeeklyTournamentTemplate(
                     weekday=5,
                     tournament_type_id=tournament_type_id("deep_stack_v2"),
+                    variant_id=tournament_type_id("deep_stack_v2"),
                 ),
                 WeeklyTournamentTemplate(
                     weekday=6,
                     tournament_type_id=tournament_type_id("mystery_bounty"),
+                    variant_id=tournament_type_id("mystery_bounty"),
                     rotation_order=1,
                 ),
                 WeeklyTournamentTemplate(
                     weekday=6,
                     tournament_type_id=tournament_type_id("boss_bounty"),
+                    variant_id=tournament_type_id("boss_bounty"),
                     rotation_order=2,
                 ),
             ]
@@ -150,6 +157,7 @@ async def seed_week_tournaments(
                     season_id=1,
                     scoring_config_id=1,
                     tournament_type_id=tournament_type_id,
+                    variant_id=tournament_type_id,
                     date=tournament_date,
                     tournament_fund=10 if status == TournamentStatus.CLOSED else None,
                     status=status,
@@ -188,7 +196,7 @@ async def test_calendar_autofill_draft_creates_exact_edited_plan_without_recompu
 
         await service.replace_weekly_template(
             1,
-            tournament_type_ids_by_weekday={
+            variant_ids_by_weekday={
                 0: (tournament_type_id("month_main"),),
             },
         )
@@ -199,11 +207,11 @@ async def test_calendar_autofill_draft_creates_exact_edited_plan_without_recompu
             tournaments=(
                 TournamentCalendarDraftItem(
                     tournament_date=date(2026, 8, 12),
-                    tournament_type_id=tournament_type_id("freeroll"),
+                    variant_id=tournament_type_id("freeroll"),
                 ),
                 TournamentCalendarDraftItem(
                     tournament_date=date(2026, 8, 15),
-                    tournament_type_id=tournament_type_id("freezeout_v2"),
+                    variant_id=tournament_type_id("freezeout_v2"),
                 ),
             ),
         )
@@ -213,8 +221,8 @@ async def test_calendar_autofill_draft_creates_exact_edited_plan_without_recompu
         assert [
             (item.tournament_date, item.tournament_type.code) for item in created.tournaments
         ] == [
-            (date(2026, 8, 12), "freeroll"),
-            (date(2026, 8, 15), "freezeout_v2"),
+            (date(2026, 8, 12), "FR1"),
+            (date(2026, 8, 15), "F21"),
         ]
         async with session_factory() as session:
             rows = list(
@@ -230,12 +238,12 @@ async def test_calendar_autofill_draft_creates_exact_edited_plan_without_recompu
                     )
                 ).scalars()
             )
-        assert [(row.date, row.tournament_type_id) for row in rows] == [
-            (date(2026, 8, 12), tournament_type_id("freeroll")),
-            (date(2026, 8, 15), tournament_type_id("freezeout_v2")),
+        assert [(row.date, row.variant_id, row.tournament_type_id) for row in rows] == [
+            (date(2026, 8, 12), tournament_type_id("freeroll"), None),
+            (date(2026, 8, 15), tournament_type_id("freezeout_v2"), None),
         ]
-        assert [(row.weekday, row.tournament_type_id) for row in template_rows] == [
-            (0, tournament_type_id("month_main")),
+        assert [(row.weekday, row.variant_id, row.tournament_type_id) for row in template_rows] == [
+            (0, tournament_type_id("month_main"), None),
         ]
     finally:
         await engine.dispose()
@@ -248,17 +256,17 @@ async def test_calendar_autofill_draft_creates_exact_edited_plan_without_recompu
         (
             TournamentCalendarDraftItem(
                 tournament_date=date(2026, 8, 12),
-                tournament_type_id=tournament_type_id("freeroll"),
+                variant_id=tournament_type_id("freeroll"),
             ),
             TournamentCalendarDraftItem(
                 tournament_date=date(2026, 8, 12),
-                tournament_type_id=tournament_type_id("freezeout_v2"),
+                variant_id=tournament_type_id("freezeout_v2"),
             ),
         ),
         (
             TournamentCalendarDraftItem(
                 tournament_date=date(2026, 8, 20),
-                tournament_type_id=tournament_type_id("freeroll"),
+                variant_id=tournament_type_id("freeroll"),
             ),
         ),
     ],
@@ -292,7 +300,7 @@ async def test_calendar_autofill_draft_revalidates_type_and_week_occupancy(
         await seed_calendar_data(session_factory)
         item = TournamentCalendarDraftItem(
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=tournament_type_id("freeroll"),
+            variant_id=tournament_type_id("freeroll"),
         )
         command = TournamentCalendarDraftCommand(
             year=2026,
@@ -307,22 +315,25 @@ async def test_calendar_autofill_draft_revalidates_type_and_week_occupancy(
             tournaments=(
                 TournamentCalendarDraftItem(
                     tournament_date=date(2026, 8, 12),
-                    tournament_type_id=999_999,
+                    variant_id=999_999,
                 ),
             ),
         )
         with pytest.raises(CalendarTournamentTypeNotFoundError):
             await service.create_calendar_autofill_draft(1, unknown_command)
         async with session_factory() as session:
-            tournament_type = await session.get(TournamentType, item.tournament_type_id)
+            tournament_type = await session.get(TournamentType, item.variant_id)
+            variant = await session.get(TournamentVariant, item.variant_id)
             assert tournament_type is not None
+            assert variant is not None
             tournament_type.is_creatable = False
+            variant.is_archived = True
             await session.commit()
         with pytest.raises(CalendarTournamentTypeNotFoundError):
             await service.create_calendar_autofill_draft(1, command)
 
         async with session_factory() as session:
-            tournament_type = await session.get(TournamentType, item.tournament_type_id)
+            tournament_type = await session.get(TournamentType, item.variant_id)
             assert tournament_type is not None
             tournament_type.is_creatable = True
             season = (await session.execute(select(Season))).scalars().first()
@@ -361,7 +372,7 @@ async def test_calendar_autofill_draft_maps_concurrent_unique_conflict_and_rolls
             tournaments=(
                 TournamentCalendarDraftItem(
                     tournament_date=date(2026, 8, 12),
-                    tournament_type_id=tournament_type_id("freeroll"),
+                    variant_id=tournament_type_id("freeroll"),
                 ),
             ),
         )
@@ -405,11 +416,11 @@ async def test_calendar_autofill_draft_authorizes_and_rolls_back_as_one_transact
             tournaments=(
                 TournamentCalendarDraftItem(
                     tournament_date=date(2026, 8, 12),
-                    tournament_type_id=tournament_type_id("freeroll"),
+                    variant_id=tournament_type_id("freeroll"),
                 ),
                 TournamentCalendarDraftItem(
                     tournament_date=date(2026, 8, 14),
-                    tournament_type_id=tournament_type_id("freezeout_v2"),
+                    variant_id=tournament_type_id("freezeout_v2"),
                 ),
             ),
         )
@@ -473,7 +484,7 @@ async def test_future_type_change_rejects_existing_fact_data(tmp_path: Path) -> 
             await service.change_calendar_tournament_type(
                 1,
                 tournament_id=tournament_id,
-                new_tournament_type_id=tournament_type_id("bounty_v3"),
+                new_variant_id=tournament_type_id("bounty_v3"),
             )
 
         async with session_factory() as session:
@@ -599,8 +610,8 @@ async def test_calendar_format_detail_is_restricted_to_selected_month(
         assert detail.is_creatable is False
         assigned = await service.get_calendar_tournament_detail(1, 1)
         assert assigned.tournament.id == 1
-        assert assigned.knockout_small_points == 15
-        assert assigned.knockout_big_points == 60
+        assert assigned.knockout_small_points == 0
+        assert assigned.knockout_big_points == 0
         month = await service.get_calendar_month(1, year=2026, month=9)
         assert [(item.calendar_code, item.short_name) for item in month.tournament_types] == [
             ("D", "Дипстек")
@@ -625,13 +636,13 @@ async def test_calendar_create_rejects_historical_non_creatable_type(tmp_path: P
             await service.create_calendar_tournament(
                 1,
                 tournament_date=date(2026, 8, 12),
-                tournament_type_id=tournament_type_id("bounty"),
+                variant_id=tournament_type_id("bounty"),
             )
         with pytest.raises(CalendarTournamentTypeNotFoundError):
             await service.create_calendar_tournament(
                 1,
                 tournament_date=date(2026, 8, 12),
-                tournament_type_id=tournament_type_id("bounty_v2"),
+                variant_id=tournament_type_id("bounty_v2"),
             )
 
         async with session_factory() as session:
@@ -664,28 +675,29 @@ async def test_calendar_creates_classic_after_format_is_enabled(tmp_path: Path) 
 
         enabled = await service.set_tournament_format_creatable(
             1,
-            tournament_type_id=classic_id,
+            variant_id=classic_id,
             is_creatable=True,
         )
         assert enabled.tournament_format.is_creatable is True
 
         options = await service.list_calendar_tournament_type_options(1)
-        assert classic_id in {option.id for option in options}
+        assert classic_id in {option.variant_id for option in options}
 
         preview = await service.get_calendar_create_preview(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=classic_id,
+            variant_id=classic_id,
         )
-        assert preview.tournament_type.id == classic_id
+        assert preview.tournament_type.variant_id == classic_id
         assert preview.tournament_type.name == "Классика"
 
         created = await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=classic_id,
+            variant_id=classic_id,
         )
-        assert created.tournament_type_id == classic_id
+        assert created.variant_id == classic_id
+        assert created.tournament_type_id is None
         assert created.tournament_type_name == "Классика"
         assert created.registration_open is False
 
@@ -695,7 +707,8 @@ async def test_calendar_creates_classic_after_format_is_enabled(tmp_path: Path) 
                     select(Tournament).where(Tournament.date == date(2026, 8, 12))
                 )
             ).scalar_one()
-        assert persisted.tournament_type_id == classic_id
+        assert persisted.variant_id == classic_id
+        assert persisted.tournament_type_id is None
         assert persisted.season_id == 1
         assert persisted.scoring_config_id == 1
     finally:
@@ -710,17 +723,17 @@ async def test_calendar_and_management_format_lists_are_sorted_by_display_name(
         await seed_calendar_data(session_factory)
         await service.set_tournament_format_creatable(
             1,
-            tournament_type_id=tournament_type_id("classic"),
+            variant_id=tournament_type_id("classic"),
             is_creatable=True,
         )
         await service.set_tournament_format_creatable(
             1,
-            tournament_type_id=tournament_type_id("bounty_v2"),
+            variant_id=tournament_type_id("bounty_v2"),
             is_creatable=True,
         )
         await service.set_tournament_format_creatable(
             1,
-            tournament_type_id=tournament_type_id("classic_v2"),
+            variant_id=tournament_type_id("classic_v2"),
             is_creatable=True,
         )
 
@@ -733,18 +746,19 @@ async def test_calendar_and_management_format_lists_are_sorted_by_display_name(
         assert [item.display_name for item in options] == sorted(
             (item.display_name for item in options), key=str.casefold
         )
-        assert [
-            item.display_name for item in options if item.code in {"bounty_v2", "bounty_v3"}
-        ] == ["Bounty", "Bounty v2"]
-        assert [
-            item.display_name
-            for item in options
-            if item.code in {"classic", "classic_v2", "classic_v3"}
-        ] == ["Классика", "Классика 2", "Классика 3"]
+        bounty_ids = {
+            tournament_type_id("bounty_v2"),
+            tournament_type_id("bounty_v3"),
+        }
+        bounty_options = [item for item in options if item.variant_id in bounty_ids]
+        assert len(bounty_options) == 2
+        assert abs(options.index(bounty_options[0]) - options.index(bounty_options[1])) == 1
+        assert tournament_type_id("classic") in {item.variant_id for item in options}
+        assert tournament_type_id("classic_v2") in {item.variant_id for item in options}
         assert "legacy_unknown" not in {item.code for item in formats}
         assert "legacy_unknown" not in {item.code for item in options}
-        assert "classic" in {item.code for item in options}
-        assert "bounty" not in {item.code for item in options}
+        assert tournament_type_id("classic") in {item.variant_id for item in options}
+        assert tournament_type_id("bounty") not in {item.variant_id for item in options}
     finally:
         await engine.dispose()
 
@@ -1091,7 +1105,7 @@ async def test_deep_stack_guarantee_is_description_not_actual_tournament_fund(
         tournament = await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=tournament_type_id("deep_stack_v2"),
+            variant_id=tournament_type_id("deep_stack_v2"),
         )
 
         async with session_factory() as session:
@@ -1231,11 +1245,11 @@ async def test_calendar_autofill_creates_unapproved_week_and_approval_opens_regi
             date(2026, 8, 16),
         ]
         assert [item.tournament_type.code for item in preview.tournaments] == [
-            "bounty_v3",
-            "freeroll",
-            "freezeout_v2",
-            "deep_stack_v2",
-            "boss_bounty",
+            "B31",
+            "FR1",
+            "F21",
+            "D21",
+            "BB1",
         ]
 
         created = await service.create_calendar_autofill_week(
@@ -1293,20 +1307,21 @@ async def test_repeated_calendar_create_callback_does_not_duplicate_tournament(
         await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=tournament_type_id("freeroll"),
+            variant_id=tournament_type_id("freeroll"),
         )
         with pytest.raises(CalendarTournamentDateAlreadyExistsError):
             await service.create_calendar_tournament(
                 1,
                 tournament_date=date(2026, 8, 12),
-                tournament_type_id=tournament_type_id("freezeout_v2"),
+                variant_id=tournament_type_id("freezeout_v2"),
             )
 
         async with session_factory() as session:
             tournaments = list((await session.execute(select(Tournament))).scalars())
         assert len(tournaments) == 1
         assert tournaments[0].date == date(2026, 8, 12)
-        assert tournaments[0].tournament_type_id == tournament_type_id("freeroll")
+        assert tournaments[0].variant_id == tournament_type_id("freeroll")
+        assert tournaments[0].tournament_type_id is None
     finally:
         await engine.dispose()
 
@@ -1406,12 +1421,12 @@ async def test_weekly_template_read_replace_and_order_normalization(tmp_path: Pa
         }
         view = await service.replace_weekly_template(
             1,
-            tournament_type_ids_by_weekday=replacement,
+            variant_ids_by_weekday=replacement,
         )
 
         assert [item.code for item in view.days[2].tournament_types] == [
-            "freeroll",
-            "bounty_v3",
+            "FR1",
+            "B31",
         ]
         async with session_factory() as session:
             rows = await TournamentRepository(session).list_active_weekly_templates()
@@ -1450,15 +1465,15 @@ async def test_weekly_template_validation_is_fail_closed(tmp_path: Path) -> None
 
         options = await service.list_weekly_template_add_options(
             1,
-            selected_tournament_type_ids=(tournament_type_id("bounty_v3"),),
+            selected_variant_ids=(tournament_type_id("bounty_v3"),),
         )
-        assert tournament_type_id("bounty_v3") not in {item.id for item in options}
+        assert tournament_type_id("bounty_v3") not in {item.variant_id for item in options}
         assert all(item.code != "bounty_v2" for item in options)
 
         with pytest.raises(WeeklyTemplateInvalidError):
             await service.replace_weekly_template(
                 1,
-                tournament_type_ids_by_weekday={
+                variant_ids_by_weekday={
                     2: (
                         tournament_type_id("bounty_v3"),
                         tournament_type_id("bounty_v3"),
@@ -1468,19 +1483,19 @@ async def test_weekly_template_validation_is_fail_closed(tmp_path: Path) -> None
         with pytest.raises(WeeklyTemplateTournamentTypeNotAllowedError):
             await service.replace_weekly_template(
                 1,
-                tournament_type_ids_by_weekday={
+                variant_ids_by_weekday={
                     0: (tournament_type_id("bounty_v2"),),
                 },
             )
         with pytest.raises(WeeklyTemplateInvalidError):
             await service.replace_weekly_template(
                 1,
-                tournament_type_ids_by_weekday={0: (999_999,)},
+                variant_ids_by_weekday={0: (999_999,)},
             )
         with pytest.raises(WeeklyTemplateInvalidError):
             await service.replace_weekly_template(
                 1,
-                tournament_type_ids_by_weekday={},
+                variant_ids_by_weekday={},
             )
 
         assert await service.get_weekly_template(1) == before
@@ -1496,7 +1511,7 @@ async def test_weekday_rotation_uses_only_matching_history_and_is_independent(
         await seed_calendar_data(session_factory)
         await service.replace_weekly_template(
             1,
-            tournament_type_ids_by_weekday={
+            variant_ids_by_weekday={
                 2: (
                     tournament_type_id("bounty_v3"),
                     tournament_type_id("freeroll"),
@@ -1533,9 +1548,9 @@ async def test_weekday_rotation_uses_only_matching_history_and_is_independent(
             (item.tournament_date.weekday(), item.tournament_type.code)
             for item in preview.tournaments
         ] == [
-            (2, "freeroll"),
-            (3, "freezeout_v2"),
-            (6, "boss_bounty"),
+            (2, "FR1"),
+            (3, "F21"),
+            (6, "BB1"),
         ]
     finally:
         await engine.dispose()
@@ -1567,7 +1582,7 @@ async def test_weekly_template_replacement_rolls_back_on_repository_failure(
         with pytest.raises(RuntimeError, match="write failed"):
             await service.replace_weekly_template(
                 1,
-                tournament_type_ids_by_weekday={
+                variant_ids_by_weekday={
                     2: (tournament_type_id("freeroll"),),
                 },
             )
@@ -1586,7 +1601,7 @@ async def test_tournament_format_availability_updates_template_atomically(
         satellite_id = tournament_type_id("satellite_v2")
         await service.replace_weekly_template(
             1,
-            tournament_type_ids_by_weekday={
+            variant_ids_by_weekday={
                 2: (satellite_id, tournament_type_id("bounty_v3")),
                 6: (tournament_type_id("mystery_bounty"), satellite_id),
             },
@@ -1596,7 +1611,7 @@ async def test_tournament_format_availability_updates_template_atomically(
             historical = Tournament(
                 season_id=season.id,
                 scoring_config_id=season.scoring_config_id,
-                tournament_type_id=satellite_id,
+                variant_id=satellite_id,
                 date=date(2026, 7, 1),
                 status=TournamentStatus.CLOSED,
                 registration_open=False,
@@ -1616,31 +1631,36 @@ async def test_tournament_format_availability_updates_template_atomically(
         with pytest.raises(AdminAccessDeniedError):
             await service.set_tournament_format_creatable(
                 player_id,
-                tournament_type_id=satellite_id,
+                variant_id=satellite_id,
                 is_creatable=False,
             )
 
         formats = await service.list_tournament_formats(1)
         assert "legacy_unknown" not in {item.code for item in formats}
-        assert {item.code: item.is_creatable for item in formats}["satellite"] is False
-        assert {item.code: item.is_creatable for item in formats}["satellite_v2"] is True
+        assert {item.id: item.is_creatable for item in formats}[
+            tournament_type_id("satellite")
+        ] is False
+        assert {item.id: item.is_creatable for item in formats}[satellite_id] is True
 
         result = await service.set_tournament_format_creatable(
             1,
-            tournament_type_id=satellite_id,
+            variant_id=satellite_id,
             is_creatable=False,
         )
         assert result.affected_weekdays == (2, 6)
         assert result.tournament_format.is_creatable is False
         template = await service.get_weekly_template(1)
-        assert [item.code for item in template.days[2].tournament_types] == ["bounty_v3"]
-        assert [item.code for item in template.days[6].tournament_types] == ["mystery_bounty"]
+        assert [item.code for item in template.days[2].tournament_types] == ["B31"]
+        assert [item.code for item in template.days[6].tournament_types] == ["MB1"]
         async with session_factory() as session:
-            assert (await session.get(Tournament, historical_id)).tournament_type_id == satellite_id
+            historical_after = await session.get(Tournament, historical_id)
+            assert historical_after is not None
+            assert historical_after.variant_id == satellite_id
+            assert historical_after.tournament_type_id is None
 
         enabled = await service.set_tournament_format_creatable(
             1,
-            tournament_type_id=satellite_id,
+            variant_id=satellite_id,
             is_creatable=True,
         )
         assert enabled.tournament_format.is_creatable is True
@@ -1661,7 +1681,7 @@ async def test_tournament_format_disable_rolls_back_flag_and_template(
         satellite_id = tournament_type_id("satellite_v2")
         await service.replace_weekly_template(
             1,
-            tournament_type_ids_by_weekday={2: (satellite_id,)},
+            variant_ids_by_weekday={2: (satellite_id,)},
         )
         before = await service.get_weekly_template(1)
         original_replace = TournamentRepository.replace_active_weekly_templates
@@ -1681,7 +1701,7 @@ async def test_tournament_format_disable_rolls_back_flag_and_template(
         with pytest.raises(RuntimeError, match="write failed"):
             await service.set_tournament_format_creatable(
                 1,
-                tournament_type_id=satellite_id,
+                variant_id=satellite_id,
                 is_creatable=False,
             )
 
@@ -1703,14 +1723,14 @@ async def test_week_approval_only_opens_unapproved_tournaments_and_can_be_repeat
         await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=tournament_type_id("bounty_v3"),
+            variant_id=tournament_type_id("bounty_v3"),
         )
         await service.approve_calendar_week(1, year=2026, month=8, row_number=3)
 
         await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 13),
-            tournament_type_id=tournament_type_id("freeroll"),
+            variant_id=tournament_type_id("freeroll"),
         )
         async with session_factory() as session:
             before = list(
@@ -1745,17 +1765,18 @@ async def test_calendar_type_change_preserves_date_and_registration_open(
         tournament = await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=tournament_type_id("bounty_v3"),
+            variant_id=tournament_type_id("bounty_v3"),
         )
 
         changed = await service.change_calendar_tournament_type(
             1,
             tournament_id=tournament.id,
-            new_tournament_type_id=tournament_type_id("freezeout_v2"),
+            new_variant_id=tournament_type_id("freezeout_v2"),
         )
 
         assert changed.date == date(2026, 8, 12)
-        assert changed.tournament_type_id == tournament_type_id("freezeout_v2")
+        assert changed.variant_id == tournament_type_id("freezeout_v2")
+        assert changed.tournament_type_id is None
         assert changed.registration_open is False
     finally:
         await engine.dispose()
@@ -1805,7 +1826,7 @@ async def test_calendar_delete_removes_registrations_but_keeps_users(
         tournament = await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 12),
-            tournament_type_id=tournament_type_id("freeroll"),
+            variant_id=tournament_type_id("freeroll"),
         )
         async with session_factory() as session:
             player = build_player(
@@ -1859,12 +1880,12 @@ async def test_calendar_tournament_uses_season_for_its_own_date_after_boundary_c
         august = await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 8, 26),
-            tournament_type_id=tournament_type_id("freeroll"),
+            variant_id=tournament_type_id("freeroll"),
         )
         september = await service.create_calendar_tournament(
             1,
             tournament_date=date(2026, 9, 2),
-            tournament_type_id=tournament_type_id("freeroll"),
+            variant_id=tournament_type_id("freeroll"),
         )
 
         async with session_factory() as session:

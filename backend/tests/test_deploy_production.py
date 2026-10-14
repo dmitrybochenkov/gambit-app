@@ -36,6 +36,7 @@ def deploy_checkout(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     script.chmod(0o755)
 
     command_log = tmp_path / "commands.log"
+    lock_path = tmp_path / "deploy.lock"
     common_header = '#!/usr/bin/env bash\nset -eu\nprintf \'%s\\n\' "$0 $*" >> "$COMMAND_LOG"\n'
     _write_executable(
         bin_dir / "git",
@@ -47,6 +48,12 @@ case "$*" in
   *"diff --cached --quiet"*) [[ "${FAIL_STAGED_DIRT:-0}" != 1 ]] ;;
   *"diff --quiet"*) [[ "${FAIL_TRACKED_DIRT:-0}" != 1 ]] ;;
   *"merge --ff-only"*) [[ "${FAIL_UPDATE:-0}" != 1 ]] ;;
+  *"merge-base --is-ancestor"*) [[ "${FAIL_FAST_FORWARD:-0}" != 1 ]] ;;
+  *"ls-tree -r --name-only"*) printf 'backend/alembic/versions/head.py\n' ;;
+  *"show origin/main:backend/alembic/versions/head.py"*)
+    printf 'revision: str = "e5f6a7b8c9d1"\n'
+    printf 'down_revision: str | None = "d4e5f6a7b8c9"\n'
+    ;;
   *"rev-parse HEAD"*) printf '0123456789abcdef0123456789abcdef01234567\n' ;;
 esac
 """,
@@ -56,10 +63,23 @@ esac
         common_header
         + """
 if [[ "$2" == .backup* ]]; then
+  [[ "${FAIL_BACKUP:-0}" != 1 ]] || exit 1
   backup_path="${2:9:${#2}-10}"
   printf 'backup\n' > "$backup_path"
+elif [[ "$2" == *"foreign_key_check"* ]]; then
+  if [[ "$1" == *"/backups/"* ]]; then
+    [[ "${FAIL_BACKUP_FOREIGN_KEYS:-0}" != 1 ]] || printf 'broken-row\n'
+  else
+    [[ "${FAIL_DATABASE_FOREIGN_KEYS:-0}" != 1 ]] || printf 'broken-row\n'
+  fi
+elif [[ "$2" == *"integrity_check"* ]]; then
+  if [[ "$1" == *"/backups/"* ]]; then
+    [[ "${FAIL_BACKUP_INTEGRITY:-0}" != 1 ]] && printf 'ok\n' || printf 'broken\n'
+  else
+    [[ "${FAIL_DATABASE_INTEGRITY:-0}" != 1 ]] && printf 'ok\n' || printf 'broken\n'
+  fi
 else
-  printf 'ok\n'
+  exit 0
 fi
 """,
     )
@@ -78,9 +98,37 @@ esac
         bin_dir / "sudo",
         common_header + 'exec "$@"\n',
     )
-    _write_executable(bin_dir / "systemctl", common_header + "exit 0\n")
+    _write_executable(
+        bin_dir / "systemctl",
+        common_header
+        + """
+case "$1" in
+  stop)
+    [[ "${SERVICE_ACTIVE_AFTER_STOP:-0}" == 1 ]] || printf 'inactive\n' > "$SERVICE_STATE"
+    ;;
+  start) printf 'active\n' > "$SERVICE_STATE" ;;
+  is-active) [[ "$(cat "$SERVICE_STATE")" == active ]] || exit 3 ;;
+esac
+""",
+    )
     _write_executable(bin_dir / "journalctl", common_header + "exit 0\n")
     _write_executable(bin_dir / "curl", common_header + "exit 0\n")
+    _write_executable(
+        bin_dir / "fuser",
+        common_header + '[[ "${OTHER_WRITER:-0}" != 1 ]] || exit 0\nexit 1\n',
+    )
+    _write_executable(
+        bin_dir / "sha256sum",
+        common_header
+        + (
+            "printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            '  %s\\n\' "$1"\n'
+        ),
+    )
+    _write_executable(
+        bin_dir / "flock",
+        common_header + '[[ "${LOCK_HELD:-0}" != 1 ]]\n',
+    )
 
     env = os.environ.copy()
     env.update(
@@ -91,8 +139,11 @@ esac
             "TEST_REPO_ROOT": str(root),
             "GAMBIT_HEALTH_ATTEMPTS": "1",
             "GAMBIT_HEALTH_DELAY_SECONDS": "0",
+            "GAMBIT_DEPLOY_LOCK_PATH": str(lock_path),
+            "SERVICE_STATE": str(tmp_path / "service.state"),
         }
     )
+    (tmp_path / "service.state").write_text("active\n")
     return script, command_log, env
 
 
@@ -141,7 +192,7 @@ def test_local_deploy_wrapper_calls_expected_remote_entrypoint(tmp_path: Path) -
 
     assert result.returncode == 0
     assert command_log.read_text().strip() == (
-        '-t dimension-x export PATH="$HOME/.local/bin:$PATH"; '
+        '-t gambit-oz export PATH="$HOME/.local/bin:$PATH"; '
         "cd /opt/apps/gambit && scripts/deploy-production.sh"
     )
 
@@ -173,17 +224,18 @@ def test_local_deploy_wrapper_contains_no_deployment_implementation() -> None:
     assert "scripts/deploy-production.sh" in source
 
 
-def test_update_failure_does_not_stop_service(
+def test_fast_forward_failure_does_not_stop_service(
     deploy_checkout: tuple[Path, Path, dict[str, str]],
 ) -> None:
     script, command_log, env = deploy_checkout
-    env["FAIL_UPDATE"] = "1"
+    env["FAIL_FAST_FORWARD"] = "1"
 
     result = _run(script, env)
 
     assert result.returncode != 0
     commands = command_log.read_text()
-    assert "merge --ff-only origin/main" in commands
+    assert "merge-base --is-ancestor HEAD origin/main" in commands
+    assert "merge --ff-only origin/main" not in commands
     assert "systemctl stop" not in commands
     assert "sqlite3" not in commands
 
@@ -258,6 +310,66 @@ def test_migration_failure_leaves_service_stopped_and_does_not_start_it(
     assert "no automatic rollback or restore" in result.stderr
 
 
+def test_backup_failure_blocks_update_and_migration(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    env["FAIL_BACKUP"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    commands = command_log.read_text()
+    assert "systemctl stop gambit.service" in commands
+    assert ".backup" in commands
+    assert "merge --ff-only" not in commands
+    assert "upgrade head" not in commands
+    assert "systemctl start" not in commands
+
+
+def test_database_integrity_failure_blocks_service_start(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    env["FAIL_DATABASE_INTEGRITY"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    commands = command_log.read_text()
+    assert "upgrade head" in commands
+    assert "systemctl start" not in commands
+
+
+def test_other_database_writer_blocks_backup_and_update(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    env["OTHER_WRITER"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    commands = command_log.read_text()
+    assert "systemctl stop gambit.service" in commands
+    assert "/fuser " in commands
+    assert ".backup" not in commands
+    assert "merge --ff-only" not in commands
+
+
+def test_parallel_deploy_is_rejected_before_service_stop(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    env["LOCK_HELD"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    assert "already running" in result.stderr
+    assert not command_log.exists() or "systemctl stop" not in command_log.read_text()
+
+
 def test_successful_deploy_runs_fail_safe_sequence(
     deploy_checkout: tuple[Path, Path, dict[str, str]],
 ) -> None:
@@ -267,15 +379,31 @@ def test_successful_deploy_runs_fail_safe_sequence(
 
     assert result.returncode == 0, result.stderr
     commands = command_log.read_text().splitlines()
-    update_index = next(i for i, item in enumerate(commands) if "merge --ff-only" in item)
+    fetch_index = next(i for i, item in enumerate(commands) if " fetch origin main" in item)
+    fast_forward_index = next(
+        i for i, item in enumerate(commands) if "merge-base --is-ancestor" in item
+    )
     backup_index = next(i for i, item in enumerate(commands) if ".backup" in item)
     stop_index = next(i for i, item in enumerate(commands) if "systemctl stop" in item)
+    update_index = next(i for i, item in enumerate(commands) if "merge --ff-only" in item)
     sync_index = next(i for i, item in enumerate(commands) if item.endswith("/uv sync"))
     migrate_index = next(i for i, item in enumerate(commands) if "upgrade head" in item)
     start_index = next(i for i, item in enumerate(commands) if "systemctl start" in item)
     health_index = next(i for i, item in enumerate(commands) if "/curl " in item)
-    assert update_index < backup_index < stop_index < sync_index < migrate_index < start_index
+    assert fetch_index < fast_forward_index < stop_index < backup_index < update_index
+    assert update_index < sync_index < migrate_index < start_index
     assert start_index < health_index
+    assert any("foreign_key_check" in item for item in commands)
+    assert any("integrity_check" in item for item in commands)
     assert "Alembic revision: e5f6a7b8c9d1" in result.stdout
     assert "Service state: active" in result.stdout
     assert "Health result: ok" in result.stdout
+    assert "Database backup SHA-256:" in result.stdout
+
+
+def test_script_contains_no_automatic_rollback_or_restore() -> None:
+    source = DEPLOY_SCRIPT.read_text()
+
+    assert "alembic downgrade" not in source
+    assert "git reset" not in source
+    assert 'cp "$backup_path"' not in source

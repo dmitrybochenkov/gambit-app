@@ -10,11 +10,12 @@ from app.services.pagination import Page
 class TournamentView:
     id: int
     date: date
-    tournament_type_id: int
+    tournament_type_id: int | None
     tournament_type_name: str | None
     tournament_type_code: str | None = None
     tournament_type_calendar_code: str | None = None
     registration_open: bool = True
+    variant_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,14 @@ class TournamentRulesView:
     prize_place_multiplier_places: str | None
     knockout_mode: str
     supports_bonus_points: bool
+    prize_rules: tuple["TournamentPrizeRuleView", ...] = ()
+
+
+@dataclass(frozen=True)
+class TournamentPrizeRuleView:
+    place: int
+    coefficient: Decimal
+    multiplier: Decimal
 
 
 @dataclass(frozen=True)
@@ -100,10 +109,11 @@ class TournamentCalendarMonthView:
 
 @dataclass(frozen=True)
 class TournamentCalendarMonthTypeView:
-    id: int
+    variant_id: int | None
     name: str
     short_name: str
     calendar_code: str
+    tournament_type_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +131,7 @@ class TournamentCalendarWeekDetailView:
 
 @dataclass(frozen=True)
 class TournamentCalendarTypeOptionView:
-    id: int
+    variant_id: int
     code: str
     name: str
     calendar_code: str | None = None
@@ -133,7 +143,7 @@ class TournamentCalendarTypeOptionView:
 
 @dataclass(frozen=True)
 class WeeklyTemplateTypeView:
-    id: int
+    variant_id: int
     code: str
     name: str
     calendar_code: str
@@ -186,11 +196,12 @@ class TournamentFormatAvailabilityResultView:
 
 @dataclass(frozen=True)
 class TournamentCalendarFormatDetailView:
-    id: int
+    variant_id: int | None
     name: str
     description: str | None
     economy: TournamentEconomyView | None
     rules: TournamentRulesView | None
+    tournament_type_id: int | None = None
     code: str = ""
     calendar_code: str = "?"
     is_creatable: bool = False
@@ -224,7 +235,7 @@ class TournamentCalendarAutofillPreviewView:
 @dataclass(frozen=True)
 class TournamentCalendarDraftItem:
     tournament_date: date
-    tournament_type_id: int
+    variant_id: int
 
 
 @dataclass(frozen=True)

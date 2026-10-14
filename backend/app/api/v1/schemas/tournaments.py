@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.dto.tournaments import PlayerTournamentView
 
@@ -30,6 +30,13 @@ class TournamentRulesResponse(BaseModel):
     prize_place_multiplier_places: str | None
     knockout_mode: str
     supports_bonus_points: bool
+    prize_rules: list["TournamentPrizeRuleResponse"] = Field(default_factory=list)
+
+
+class TournamentPrizeRuleResponse(BaseModel):
+    place: int
+    coefficient: Decimal
+    multiplier: Decimal
 
 
 class PlayerTournamentResponse(BaseModel):
@@ -83,6 +90,10 @@ class PlayerTournamentResponse(BaseModel):
                     prize_place_multiplier_places=view.rules.prize_place_multiplier_places,
                     knockout_mode=view.rules.knockout_mode,
                     supports_bonus_points=view.rules.supports_bonus_points,
+                    prize_rules=[
+                        TournamentPrizeRuleResponse(**rule.__dict__)
+                        for rule in view.rules.prize_rules
+                    ],
                 )
                 if view.rules is not None
                 else None

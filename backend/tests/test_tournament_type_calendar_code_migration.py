@@ -31,6 +31,7 @@ EXPECTED_CODES = {
 }
 
 PRE_MONTH_MAIN_REVISION = "8a9b0c1d2e3f"
+MONTH_MAIN_REVISION = "9b0c1d2e3f4a"
 
 
 def _month_main_alembic(
@@ -221,7 +222,7 @@ def test_month_main_migration_preserves_populated_existing_data(
 
 def test_month_main_downgrade_refuses_referenced_type(tmp_path: Path) -> None:
     db_path = tmp_path / "referenced-month-main.db"
-    _month_main_alembic(db_path, "upgrade", "head")
+    _month_main_alembic(db_path, "upgrade", MONTH_MAIN_REVISION)
     with sqlite3.connect(db_path) as connection:
         type_id = connection.execute(
             "SELECT id FROM tournament_types WHERE code = 'month_main'"
@@ -273,7 +274,7 @@ def test_month_main_migration_skips_preexisting_type_without_overwriting(tmp_pat
             "SELECT * FROM tournament_economy_configs WHERE tournament_type_id = ?", (type_id,)
         ).fetchone()
 
-    _month_main_alembic(db_path, "upgrade", "head")
+    _month_main_alembic(db_path, "upgrade", MONTH_MAIN_REVISION)
     with sqlite3.connect(db_path) as connection:
         assert connection.execute(
             "SELECT COUNT(*) FROM tournament_types WHERE code = 'month_main'"

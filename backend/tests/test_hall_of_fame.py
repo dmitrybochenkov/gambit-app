@@ -42,6 +42,47 @@ def test_achievement_kind_order_is_canonical_hierarchy() -> None:
     )
 
 
+def test_hall_of_fame_uses_custom_emoji_markup_with_standard_fallback() -> None:
+    custom = HallOfFameAchievementView(
+        id=1,
+        player_id=1,
+        display_name="Player <One>",
+        kind=HallOfFameAchievementKind.GRAND_MONTH,
+        awarded_at=date(2026, 8, 1),
+        title="Победитель Grand Month",
+        emoji="🏅",
+        custom_emoji_id="5368324170671202286",
+    )
+    fallback = HallOfFameAchievementView(
+        id=2,
+        player_id=2,
+        display_name="Fallback",
+        kind=HallOfFameAchievementKind.GRAND_KNOCKOUT,
+        awarded_at=date(2026, 8, 2),
+        title="Победитель Grand Knockout",
+        emoji="🥊",
+        custom_emoji_id=None,
+    )
+    season = HallOfFameSeasonView(
+        season_id=1,
+        season_name="Season <2026>",
+        starts_at=date(2026, 7, 1),
+        champion_player_id=None,
+        champion_display_name=None,
+        knockout_leader_player_id=None,
+        knockout_leader_display_name=None,
+        achievements=(custom, fallback),
+    )
+
+    custom_emoji = '<tg-emoji emoji-id="5368324170671202286">🏅</tg-emoji>'
+    assert f"{custom_emoji} - победитель Grand Month" in hall_fmt.message([season])
+    assert "🥊 - победитель Grand Knockout" in hall_fmt.message([season])
+    assert hall_fmt.season_caption(season) == (
+        f"Season &lt;2026&gt;\n{custom_emoji} Player &lt;One&gt; (01.08.2026)\n"
+        "🥊 Fallback (02.08.2026)"
+    )
+
+
 async def test_hall_of_fame_uses_manual_entries_from_completed_seasons(
     tmp_path: Path,
 ) -> None:

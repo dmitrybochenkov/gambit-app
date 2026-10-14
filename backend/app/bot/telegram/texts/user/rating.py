@@ -1,7 +1,9 @@
 from collections.abc import Iterable
+from html import escape
 
 from app.bot.telegram.formatters import common as fmt_common
 from app.bot.telegram.formatters.statistics.achievements import ACHIEVEMENT_KIND_ORDER
+from app.bot.telegram.formatters.statistics.custom_emoji import achievement_emoji
 
 RATING_UNAVAILABLE = (
     "Рейтинг доступен зарегистрированным игрокам. Нажми /start, чтобы зарегистрироваться!"
@@ -20,7 +22,7 @@ def message(
         return f"{title}\n\n{RATING_EMPTY}"
 
     has_points_rows = hasattr(page.items[0], "total_points")
-    lines = [title]
+    lines = [escape(title)]
     lines.append(
         "🎲 - количество турниров" if has_points_rows else "🎲 - количество турниров с нокаутами"
     )
@@ -55,22 +57,25 @@ def _position_label(position: int, is_current_player: bool = False) -> str:
 
 def _display_name(row: object, current_player_id: int) -> str:
     if row.player_id == current_player_id:
-        display_name = _escape_markdown(row.display_name)
+        display_name = escape(row.display_name)
         honours = _honours(row)
         if honours:
-            return f"*{display_name}* {honours}"
-        return f"*{display_name}*"
-    return _escape_markdown(_display_name_with_honours(row))
+            return f"<b>{display_name}</b> {honours}"
+        return f"<b>{display_name}</b>"
+    return _display_name_with_honours(row)
 
 
 def _display_name_with_honours(row: object) -> str:
     honours = _honours(row)
-    return f"{row.display_name} {honours}" if honours else row.display_name
+    display_name = escape(row.display_name)
+    return f"{display_name} {honours}" if honours else display_name
 
 
 def _honours(row: object) -> str:
     achievements = getattr(row, "hall_of_fame_achievements", ())
-    return "".join(achievement.emoji for achievement in _ordered_achievements(achievements))
+    return "".join(
+        achievement_emoji(achievement) for achievement in _ordered_achievements(achievements)
+    )
 
 
 def _achievement_legend(rows: Iterable[object]) -> list[str]:
@@ -80,7 +85,7 @@ def _achievement_legend(rows: Iterable[object]) -> list[str]:
         for achievement in getattr(row, "hall_of_fame_achievements", ())
     }
     return [
-        f"{by_kind[kind].emoji} - {_lowercase_first(by_kind[kind].title)}"
+        f"{achievement_emoji(by_kind[kind])} - {escape(_lowercase_first(by_kind[kind].title))}"
         for kind in ACHIEVEMENT_KIND_ORDER
         if kind in by_kind
     ]
@@ -99,14 +104,4 @@ def _ordered_achievements(achievements: Iterable[object]) -> list[object]:
             kind_order[str(achievement.kind)],
             achievement.id,
         ),
-    )
-
-
-def _escape_markdown(value: str) -> str:
-    return (
-        value.replace("\\", "\\\\")
-        .replace("*", "\\*")
-        .replace("_", "\\_")
-        .replace("`", "\\`")
-        .replace("[", "\\[")
     )

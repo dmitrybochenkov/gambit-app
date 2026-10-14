@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.services.dto.tournaments import (
     TournamentCalendarApprovalPreviewView,
@@ -23,7 +23,8 @@ from app.services.dto.tournaments import (
 class PlanningTournamentResponse(BaseModel):
     id: int
     date: date
-    tournament_type_id: int
+    variant_id: int | None
+    tournament_type_id: int | None
     tournament_type_name: str | None
     tournament_type_code: str | None
     tournament_type_calendar_code: str | None
@@ -35,7 +36,7 @@ class PlanningTournamentResponse(BaseModel):
 
 
 class PlanningTournamentTypeResponse(BaseModel):
-    id: int
+    variant_id: int
     code: str
     name: str
     calendar_code: str | None
@@ -45,7 +46,12 @@ class PlanningTournamentTypeResponse(BaseModel):
         cls,
         view: TournamentCalendarTypeOptionView,
     ) -> "PlanningTournamentTypeResponse":
-        return cls(**view.__dict__)
+        return cls(
+            variant_id=view.variant_id,
+            code=view.code,
+            name=view.name,
+            calendar_code=view.calendar_code,
+        )
 
 
 class PlanningCalendarDayResponse(BaseModel):
@@ -76,7 +82,8 @@ class PlanningCalendarWeekResponse(BaseModel):
 
 
 class PlanningCalendarMonthTypeResponse(BaseModel):
-    id: int
+    variant_id: int | None
+    tournament_type_id: int | None
     name: str
     short_name: str
     calendar_code: str
@@ -164,14 +171,29 @@ class PlanningRulesResponse(BaseModel):
     prize_place_multiplier_places: str | None
     knockout_mode: str
     supports_bonus_points: bool
+    prize_rules: list["PlanningPrizeRuleResponse"] = Field(default_factory=list)
 
     @classmethod
     def from_view(cls, view: TournamentRulesView) -> "PlanningRulesResponse":
-        return cls(**view.__dict__)
+        return cls(
+            points_multiplier=view.points_multiplier,
+            prize_place_multiplier=view.prize_place_multiplier,
+            prize_place_multiplier_places=view.prize_place_multiplier_places,
+            knockout_mode=view.knockout_mode,
+            supports_bonus_points=view.supports_bonus_points,
+            prize_rules=[PlanningPrizeRuleResponse(**rule.__dict__) for rule in view.prize_rules],
+        )
+
+
+class PlanningPrizeRuleResponse(BaseModel):
+    place: int
+    coefficient: Decimal
+    multiplier: Decimal
 
 
 class PlanningFormatDetailResponse(BaseModel):
-    id: int
+    variant_id: int | None
+    tournament_type_id: int | None
     name: str
     description: str | None
     economy: PlanningEconomyResponse | None
@@ -183,7 +205,8 @@ class PlanningFormatDetailResponse(BaseModel):
         view: TournamentCalendarFormatDetailView,
     ) -> "PlanningFormatDetailResponse":
         return cls(
-            id=view.id,
+            variant_id=view.variant_id,
+            tournament_type_id=view.tournament_type_id,
             name=view.name,
             description=view.description,
             economy=(
@@ -197,7 +220,7 @@ class PlanningFormatDetailResponse(BaseModel):
 
 class PlanningTournamentCommand(BaseModel):
     tournament_date: date
-    tournament_type_id: int
+    variant_id: int
 
 
 class PlanningCreatePreviewResponse(BaseModel):
@@ -257,7 +280,7 @@ class PlanningApprovalResponse(BaseModel):
 
 
 class PlanningTypeChangeCommand(BaseModel):
-    tournament_type_id: int
+    variant_id: int
 
 
 class PlanningTypeChangeResponse(BaseModel):

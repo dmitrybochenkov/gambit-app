@@ -46,6 +46,7 @@ def rating_achievement(
     *,
     achievement_id: int = 1,
     awarded_at: date = date(2026, 1, 1),
+    custom_emoji_id: str | None = None,
 ) -> RatingAchievementView:
     achievement_kind = HallOfFameAchievementKind(kind)
     title, emoji = ACHIEVEMENT_TYPES[achievement_kind]
@@ -55,6 +56,52 @@ def rating_achievement(
         awarded_at=awarded_at,
         title=title,
         emoji=emoji,
+        custom_emoji_id=custom_emoji_id,
+    )
+
+
+def test_rating_uses_custom_emoji_markup_with_standard_fallback() -> None:
+    achievement = rating_achievement("grand_knockout", custom_emoji_id="5368324170671202286")
+    page = pagination_service.paginate(
+        [
+            PointsRatingView(
+                player_id=1,
+                display_name="Player <One>",
+                total_points=Decimal("100"),
+                tournaments_count=1,
+                hall_of_fame_achievements=(achievement,),
+            )
+        ],
+        page=0,
+        page_size=10,
+    )
+
+    rendered = rating_fmt.message("Рейтинг", page, current_player_id=1)
+
+    custom_emoji = '<tg-emoji emoji-id="5368324170671202286">🥊</tg-emoji>'
+    assert f"{custom_emoji} - победитель Grand Knockout" in rendered
+    assert f"<b>Player &lt;One&gt;</b> {custom_emoji}" in rendered
+    assert (
+        rating_fmt.message(
+            "Рейтинг",
+            pagination_service.paginate(
+                [
+                    PointsRatingView(
+                        player_id=2,
+                        display_name="Fallback",
+                        total_points=Decimal("90"),
+                        tournaments_count=1,
+                        hall_of_fame_achievements=(
+                            rating_achievement("grand_knockout", custom_emoji_id="not-an-id"),
+                        ),
+                    )
+                ],
+                page=0,
+                page_size=10,
+            ),
+            current_player_id=99,
+        ).count("🥊")
+        == 2
     )
 
 
@@ -274,7 +321,7 @@ async def test_rating_filters_current_season_and_all_time(tmp_path: Path) -> Non
         ).startswith(
             "Рейтинг — текущий сезон\n🎲 - количество турниров\n"
             "🏆 - победитель Season Rating\n"
-            "💥 - победитель KO Season Rating\n\n👉 1. *King* — 120 | 🎲 1"
+            "💥 - победитель KO Season Rating\n\n👉 1. <b>King</b> — 120 | 🎲 1"
         )
         knockout_message = rating_fmt.message(
             knockout_title,
@@ -287,7 +334,7 @@ async def test_rating_filters_current_season_and_all_time(tmp_path: Path) -> Non
             "🏆 - победитель Season Rating\n"
             "💥 - победитель KO Season Rating\n\n"
         ) in knockout_message
-        assert "👉 1. *Игрок Первый* 🏆💥 — 6 | 🎲 2" in knockout_message
+        assert "👉 1. <b>Игрок Первый</b> 🏆💥 — 6 | 🎲 2" in knockout_message
         assert "⭐" not in knockout_message
         assert "✅" not in knockout_message
     finally:
@@ -610,7 +657,7 @@ def test_points_rating_format_uses_half_up_rounding_and_current_marker() -> None
         "Рейтинг — за всё время\n"
         "🎲 - количество турниров\n"
         "🏆 - победитель Season Rating\n\n"
-        "👉 1. *King* 🏆 — 121 | 🎲 3\n"
+        "👉 1. <b>King</b> 🏆 — 121 | 🎲 3\n"
         "🥈 Player — 90 | 🎲 2"
     ) == message
     assert "✅" not in message
@@ -677,7 +724,7 @@ def test_points_rating_format_marks_current_player_without_honours() -> None:
 
     message = rating_fmt.message("Рейтинг — за всё время", page, current_player_id=18)
 
-    assert "👉 18. *Boxing* — 1750 | 🎲 14" in message
+    assert "👉 18. <b>Boxing</b> — 1750 | 🎲 14" in message
     assert "✅" not in message
 
 
@@ -714,7 +761,7 @@ def test_knockout_rating_format_marks_current_player_with_ring_and_knockout_titl
 
     message = rating_fmt.message("Рейтинг по нокаутам — за всё время", page, current_player_id=5)
 
-    assert "👉 5. *Дима* 🏆💥 — 12 | 🎲 18" in message
+    assert "👉 5. <b>Дима</b> 🏆💥 — 12 | 🎲 18" in message
     assert "✅" not in message
 
 
@@ -1104,7 +1151,7 @@ async def test_rating_achievements_are_ordered_chronologically_across_all_rating
             current_player_id=player.id,
         )
         assert "Chrono 💥🏆🏆💥🏅 — 345 | 🎲 3" in points_message
-        assert "👉 1. *Chrono* 💥🏆🏆💥🏅 — 3 | 🎲 3" in knockout_message
+        assert "👉 1. <b>Chrono</b> 💥🏆🏆💥🏅 — 3 | 🎲 3" in knockout_message
     finally:
         await engine.dispose()
 

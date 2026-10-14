@@ -15,6 +15,7 @@ from app.db.repositories.player_reward_repository import (
 from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
 from app.db.repositories.tournament_type_repository import TournamentTypeRepository
+from app.db.repositories.tournament_variant_repository import TournamentVariantRepository
 from app.db.repositories.user_repository import UserRepository
 from app.db.session import SessionFactory
 from app.domain.open_tournament_edit_policy import can_edit_open_tournament_for_actor
@@ -31,6 +32,10 @@ from app.services.dto.rewards import (
     PrizeStackBonusSourceResultView,
 )
 from app.services.player_reward_views import list_active_reward_views, reward_view
+from app.services.tournament_runtime_rules import (
+    RuntimeRewardRule,
+    tournament_runtime_rules_resolver,
+)
 
 PRIZE_STACK_BONUS_BY_PLACE = {
     1: 40_000,
@@ -264,18 +269,17 @@ class PlayerRewardService:
         issued_date: date,
     ) -> tuple[PlayerRewardNotificationView, ...]:
         repository = PlayerRewardRepository(session)
-        tournament_type = await TournamentTypeRepository(session).get_by_id(
-            tournament.tournament_type_id
-        )
-        if tournament_type is None:
+        tournament_name = await self._tournament_name(session, tournament)
+        if tournament_name is None:
             return ()
         results = await TournamentResultRepository(session).list_by_tournament(tournament.id)
+        configured_rules = await self._reward_rules_for_tournament(session, tournament)
+        reward_rules = {rule.place: rule for rule in configured_rules}
         issued_at = self.clock.now()
-        valid_through = self._prize_stack_bonus_valid_through(issued_date)
         issued_rewards: list[tuple[PlayerReward, int]] = []
         for result in results:
-            chips_amount = PRIZE_STACK_BONUS_BY_PLACE.get(result.place)
-            if chips_amount is None:
+            rule = reward_rules.get(result.place)
+            if rule is None:
                 continue
             if await repository.exists_for_source(
                 source_tournament_id=tournament.id,
@@ -286,11 +290,14 @@ class PlayerRewardService:
             reward = PlayerReward(
                 player_id=result.player_id,
                 reward_type=PlayerRewardType.PRIZE_STACK_BONUS,
-                chips_amount=chips_amount,
+                chips_amount=rule.chips_amount,
                 source_tournament_id=tournament.id,
                 source_place=result.place,
                 issued_at=issued_at,
-                valid_through=valid_through,
+                valid_through=self._prize_stack_bonus_valid_through(
+                    issued_date,
+                    rule.validity_days,
+                ),
             )
             repository.add(reward)
             issued_rewards.append((reward, result.player_id))
@@ -310,7 +317,7 @@ class PlayerRewardService:
                     source_place=reward.source_place,
                     source_tournament_id=tournament.id,
                     source_tournament_date=tournament.date,
-                    source_tournament_name=tournament_type.name,
+                    source_tournament_name=tournament_name,
                     valid_through=reward.valid_through,
                 )
             )
@@ -353,38 +360,42 @@ class PlayerRewardService:
         apply: bool,
     ) -> PlayerRewardCorrectionResultView:
         reward_repository = PlayerRewardRepository(session)
-        tournament_type = await TournamentTypeRepository(session).get_by_id(
-            tournament.tournament_type_id
-        )
-        if tournament_type is None:
+        tournament_name = await self._tournament_name(session, tournament)
+        if tournament_name is None:
             return PlayerRewardCorrectionResultView(
                 reward_changes=(),
                 used_reward_warnings=(),
                 player_notifications=(),
             )
 
+        configured_rules = await self._reward_rules_for_tournament(session, tournament)
+        reward_rules = {rule.place: rule for rule in configured_rules}
         desired = {
-            result.player_id: result
+            result.player_id: (result, reward_rules[result.place])
             for result in source_results
-            if result.place in PRIZE_STACK_BONUS_BY_PLACE
+            if result.place in reward_rules
         }
         existing_rows = await reward_repository.list_for_source(
             source_tournament_id=tournament.id,
             reward_type=PlayerRewardType.PRIZE_STACK_BONUS,
         )
         existing_by_player = {row.reward.player_id: row for row in existing_rows}
-        issued_at, valid_through = self._source_reward_lifecycle(tournament, existing_rows)
+        issued_at, issued_date = self._source_reward_lifecycle_for_reconciliation(
+            tournament,
+            existing_rows,
+            reward_rules,
+        )
         changes: list[PlayerRewardCorrectionChangeView] = []
         warnings: list[PlayerRewardCorrectionChangeView] = []
         notifications: list[PlayerRewardCorrectionNotificationView] = []
 
         for player_id, row in existing_by_player.items():
             reward = row.reward
-            wanted = desired.get(player_id)
+            desired_item = desired.get(player_id)
             user = await UserRepository(session).get_by_id(player_id)
             display_name = user.display_name if user is not None else str(player_id)
             telegram_id = user.telegram_id if user is not None else None
-            if wanted is None:
+            if desired_item is None:
                 change = PlayerRewardCorrectionChangeView(
                     player_id=player_id,
                     display_name=display_name,
@@ -398,7 +409,7 @@ class PlayerRewardService:
                 notifications.append(
                     self._reward_correction_notification(
                         tournament=tournament,
-                        tournament_name=tournament_type.name,
+                        tournament_name=tournament_name,
                         player_id=player_id,
                         telegram_id=telegram_id,
                         valid_through=reward.valid_through,
@@ -410,16 +421,18 @@ class PlayerRewardService:
                     await reward_repository.delete(reward)
                 continue
 
-            if wanted.place is None:
-                continue
-            chips_amount = PRIZE_STACK_BONUS_BY_PLACE[wanted.place]
-            if reward.chips_amount == chips_amount and reward.source_place == wanted.place:
+            _, rule = desired_item
+            valid_through = self._prize_stack_bonus_valid_through(
+                issued_date,
+                rule.validity_days,
+            )
+            if reward.chips_amount == rule.chips_amount and reward.source_place == rule.place:
                 continue
             change = PlayerRewardCorrectionChangeView(
                 player_id=player_id,
                 display_name=display_name,
                 old_chips_amount=reward.chips_amount,
-                new_chips_amount=chips_amount,
+                new_chips_amount=rule.chips_amount,
                 used=reward.redeemed_at is not None,
             )
             changes.append(change)
@@ -428,32 +441,35 @@ class PlayerRewardService:
             notifications.append(
                 self._reward_correction_notification(
                     tournament=tournament,
-                    tournament_name=tournament_type.name,
+                    tournament_name=tournament_name,
                     player_id=player_id,
                     telegram_id=telegram_id,
-                    valid_through=reward.valid_through,
+                    valid_through=valid_through,
                     old_chips_amount=reward.chips_amount,
-                    new_chips_amount=chips_amount,
+                    new_chips_amount=rule.chips_amount,
                 )
             )
             if apply:
-                reward.chips_amount = chips_amount
-                reward.source_place = wanted.place
+                reward.chips_amount = rule.chips_amount
+                reward.source_place = rule.place
                 reward.valid_through = valid_through
 
-        for player_id, result in desired.items():
+        for player_id, (result, rule) in desired.items():
             if player_id in existing_by_player:
                 continue
             if result.place is None:
                 continue
-            chips_amount = PRIZE_STACK_BONUS_BY_PLACE[result.place]
+            valid_through = self._prize_stack_bonus_valid_through(
+                issued_date,
+                rule.validity_days,
+            )
             if apply:
                 reward = PlayerReward(
                     player_id=player_id,
                     reward_type=PlayerRewardType.PRIZE_STACK_BONUS,
-                    chips_amount=chips_amount,
+                    chips_amount=rule.chips_amount,
                     source_tournament_id=tournament.id,
-                    source_place=result.place,
+                    source_place=rule.place,
                     issued_at=issued_at,
                     valid_through=valid_through,
                 )
@@ -463,18 +479,18 @@ class PlayerRewardService:
                     player_id=player_id,
                     display_name=result.display_name,
                     old_chips_amount=None,
-                    new_chips_amount=chips_amount,
+                    new_chips_amount=rule.chips_amount,
                 )
             )
             notifications.append(
                 self._reward_correction_notification(
                     tournament=tournament,
-                    tournament_name=tournament_type.name,
+                    tournament_name=tournament_name,
                     player_id=player_id,
                     telegram_id=result.telegram_id,
                     valid_through=valid_through,
                     old_chips_amount=None,
-                    new_chips_amount=chips_amount,
+                    new_chips_amount=rule.chips_amount,
                 )
             )
 
@@ -500,23 +516,52 @@ class PlayerRewardService:
         return resolve_tournament_day(self.clock, self.tournament_day_start_hour)
 
     @staticmethod
-    def _prize_stack_bonus_valid_through(issued_date: date) -> date:
-        return issued_date + timedelta(days=REWARD_VALID_DAYS)
+    def _prize_stack_bonus_valid_through(issued_date: date, validity_days: int) -> date:
+        return issued_date + timedelta(days=validity_days)
 
-    def _source_reward_lifecycle(
+    def _source_reward_lifecycle_for_reconciliation(
         self,
         tournament: Tournament,
         existing_rows: list[PlayerRewardSourceRow],
+        reward_rules: dict[int, RuntimeRewardRule],
     ) -> tuple[datetime, date]:
         if existing_rows:
-            return (
-                min(row.reward.issued_at for row in existing_rows),
-                min(row.reward.valid_through for row in existing_rows),
-            )
-        return (
-            self._source_reward_issued_at(tournament.date),
-            self._prize_stack_bonus_valid_through(tournament.date),
+            issued_at = min(row.reward.issued_at for row in existing_rows)
+            inferred_dates = [
+                row.reward.valid_through - timedelta(days=rule.validity_days)
+                for row in existing_rows
+                if (rule := reward_rules.get(row.reward.source_place)) is not None
+            ]
+            return issued_at, min(inferred_dates) if inferred_dates else issued_at.date()
+        return self._source_reward_issued_at(tournament.date), tournament.date
+
+    async def _reward_rules_for_tournament(
+        self,
+        session: AsyncSession,
+        tournament: Tournament,
+    ) -> tuple[RuntimeRewardRule, ...]:
+        if tournament.variant_id is not None:
+            rules = await tournament_runtime_rules_resolver.load(session, tournament)
+            return rules.reward_rules
+        return tuple(
+            RuntimeRewardRule(place, chips_amount, REWARD_VALID_DAYS)
+            for place, chips_amount in sorted(PRIZE_STACK_BONUS_BY_PLACE.items())
         )
+
+    @staticmethod
+    async def _tournament_name(
+        session: AsyncSession,
+        tournament: Tournament,
+    ) -> str | None:
+        if tournament.variant_id is not None:
+            record = await TournamentVariantRepository(session).get_record(tournament.variant_id)
+            return record.tournament_type.name if record is not None else None
+        if tournament.tournament_type_id is None:
+            return None
+        legacy_type = await TournamentTypeRepository(session).get_by_id(
+            tournament.tournament_type_id
+        )
+        return legacy_type.name if legacy_type is not None else None
 
     def _source_reward_issued_at(self, issued_date: date) -> datetime:
         now = self.clock.now()

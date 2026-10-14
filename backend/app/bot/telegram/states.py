@@ -40,6 +40,14 @@ class WeeklyAutofillEditorStates(StatesGroup):
     editing = State()
 
 
+class TournamentConstructorStates(StatesGroup):
+    editing_draft = State()
+    entering_value = State()
+    creating_type_name = State()
+    creating_type_description = State()
+    creating_type_prefix = State()
+
+
 class AdminResultStates(StatesGroup):
     entering_manual_value = State()
     entering_tournament_fund = State()

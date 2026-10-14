@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
@@ -15,6 +18,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 from app.db.models.enums import KnockoutMode, database_enum
 from app.db.models.mixins import TimestampMixin
+
+if TYPE_CHECKING:
+    from app.db.models.tournament_constructor import TournamentVariant
 
 
 class TournamentType(TimestampMixin, Base):
@@ -133,14 +139,20 @@ class WeeklyTournamentTemplate(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     weekday: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
-    tournament_type_id: Mapped[int] = mapped_column(
+    tournament_type_id: Mapped[int | None] = mapped_column(
         ForeignKey("tournament_types.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    variant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tournament_variants.id", ondelete="RESTRICT"),
+        nullable=True,
         index=True,
     )
     rotation_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False, index=True)
-    tournament_type: Mapped[TournamentType] = relationship()
+    tournament_type: Mapped[TournamentType | None] = relationship()
+    variant: Mapped[TournamentVariant | None] = relationship(lazy="selectin")
 
     __table_args__ = (
         CheckConstraint("weekday >= 0 AND weekday <= 6", name="weekday_range"),

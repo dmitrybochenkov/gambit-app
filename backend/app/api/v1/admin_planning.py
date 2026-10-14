@@ -106,8 +106,8 @@ async def get_calendar_week(
     return PlanningCalendarWeekDetailResponse.from_view(view)
 
 
-@router.get("/tournament-types", response_model=list[PlanningTournamentTypeResponse])
-async def list_tournament_types(
+@router.get("/variants", response_model=list[PlanningTournamentTypeResponse])
+async def list_variants(
     actor: Annotated[AuthenticatedActor, Depends(current_actor)],
 ) -> list[PlanningTournamentTypeResponse]:
     try:
@@ -120,11 +120,11 @@ async def list_tournament_types(
 
 
 @router.get(
-    "/tournament-types/{tournament_type_id}",
+    "/variants/{variant_id}",
     response_model=PlanningFormatDetailResponse,
 )
 async def get_tournament_type_detail(
-    tournament_type_id: int,
+    variant_id: int,
     actor: Annotated[AuthenticatedActor, Depends(current_actor)],
     year: Annotated[int, Query(ge=1)],
     month: Annotated[int, Query(ge=1, le=12)],
@@ -134,7 +134,8 @@ async def get_tournament_type_detail(
             actor.user_id,
             year=year,
             month=month,
-            tournament_type_id=tournament_type_id,
+            variant_id=variant_id,
+            tournament_type_id=0,
         )
     except AdminAccessDeniedError as exc:
         raise errors.forbidden("Superadmin access required") from exc
@@ -152,7 +153,7 @@ async def preview_tournament_creation(
         view = await tournament_planning_service.get_calendar_create_preview(
             actor.user_id,
             tournament_date=request.tournament_date,
-            tournament_type_id=request.tournament_type_id,
+            variant_id=request.variant_id,
         )
     except AdminAccessDeniedError as exc:
         raise errors.forbidden("Superadmin access required") from exc
@@ -173,7 +174,7 @@ async def create_tournament(
         view = await tournament_planning_service.create_calendar_tournament(
             actor.user_id,
             tournament_date=request.tournament_date,
-            tournament_type_id=request.tournament_type_id,
+            variant_id=request.variant_id,
         )
     except AdminAccessDeniedError as exc:
         raise errors.forbidden("Superadmin access required") from exc
@@ -288,7 +289,7 @@ async def preview_tournament_type_change(
         view = await tournament_planning_service.get_type_change_preview(
             actor.user_id,
             tournament_id=tournament_id,
-            new_tournament_type_id=request.tournament_type_id,
+            new_variant_id=request.variant_id,
         )
     except AdminAccessDeniedError as exc:
         raise errors.forbidden("Superadmin access required") from exc
@@ -311,7 +312,7 @@ async def change_tournament_type(
         view = await tournament_planning_service.change_calendar_tournament_type(
             actor.user_id,
             tournament_id=tournament_id,
-            new_tournament_type_id=request.tournament_type_id,
+            new_variant_id=request.variant_id,
         )
     except AdminAccessDeniedError as exc:
         raise errors.forbidden("Superadmin access required") from exc

@@ -7,6 +7,14 @@ from app.db.models.scoring_config import ScoringConfig
 from app.db.models.season import Season
 from app.db.models.tournament import Tournament
 from app.db.models.tournament_combination import TournamentCombination
+from app.db.models.tournament_constructor import (
+    ConstructorTournamentType,
+    EconomyOperation,
+    TournamentVariant,
+    VariantOperation,
+    VariantPrizeRule,
+    VariantRewardRule,
+)
 from app.db.models.tournament_photo import TournamentPhoto
 from app.db.models.tournament_publication import TournamentPublication
 from app.db.models.tournament_registration import TournamentRegistration
@@ -30,10 +38,16 @@ __all__ = [
     "Season",
     "Tournament",
     "TournamentCombination",
+    "ConstructorTournamentType",
+    "EconomyOperation",
     "TournamentEconomyConfig",
     "TournamentRebuyConfig",
     "TournamentType",
     "TournamentTypeRule",
+    "TournamentVariant",
+    "VariantOperation",
+    "VariantPrizeRule",
+    "VariantRewardRule",
     "WeeklyTournamentTemplate",
     "TournamentRegistration",
     "TournamentPhoto",

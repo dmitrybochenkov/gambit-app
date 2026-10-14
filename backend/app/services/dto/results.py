@@ -99,6 +99,9 @@ class TournamentResultsView:
     players: list[TournamentResultPlayerView]
     knockout_mode: str = "none"
     supports_bonus_points: bool = False
+    knockout_enabled: bool | None = None
+    big_knockout_enabled: bool | None = None
+    configured_prize_places: tuple[int, ...] = ()
     photo_count: int = 0
     photos: tuple["TournamentPhotoView", ...] = ()
     newly_issued_rewards: tuple[PlayerRewardNotificationView, ...] = ()
@@ -110,20 +113,26 @@ class TournamentResultsView:
     def has_entered_result(self, player: TournamentResultPlayerView) -> bool:
         if player.place is not None:
             return True
-        if self.knockout_mode in {"small", "small_big", "main_ko"} and player.knockouts_count > 0:
+        if (
+            self.knockout_enabled or self.knockout_mode in {"small", "small_big", "main_ko"}
+        ) and player.knockouts_count > 0:
             return True
-        if self.knockout_mode in {"small_big", "main_ko"} and player.big_knockouts_count > 0:
+        if (
+            self.big_knockout_enabled or self.knockout_mode in {"small_big", "main_ko"}
+        ) and player.big_knockouts_count > 0:
             return True
         return self.supports_bonus_points and player.bonus_points > 0
 
     @property
     def required_places(self) -> tuple[int, ...]:
+        if self.configured_prize_places:
+            return tuple(
+                place for place in self.configured_prize_places if place <= len(self.players)
+            )
         return tuple(range(1, min(5, len(self.players)) + 1))
 
     @property
     def bonus_points_label(self) -> str:
-        if self.tournament.tournament_type_code == "mystery_bounty":
-            return "Доп. очки"
         return "Бонус"
 
 

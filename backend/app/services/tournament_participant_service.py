@@ -8,7 +8,6 @@ from app.config import settings
 from app.db.factories import create_user
 from app.db.models import Tournament
 from app.db.models.enums import (
-    KnockoutMode,
     PlayerRewardType,
     TournamentResultSource,
     TournamentStatus,
@@ -20,7 +19,6 @@ from app.db.repositories.tournament_registration_repository import (
 )
 from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
-from app.db.repositories.tournament_type_repository import TournamentTypeRepository
 from app.db.repositories.user_repository import UserRepository
 from app.db.session import SessionFactory
 from app.domain.open_tournament_edit_policy import can_edit_open_tournament_for_actor
@@ -48,6 +46,7 @@ from app.services.result_errors import (
 )
 from app.services.tournament_combination_service import TournamentCombinationService
 from app.services.tournament_photo_service import TournamentPhotoService
+from app.services.tournament_runtime_rules import tournament_runtime_rules_resolver
 from app.services.tournament_service import tournament_view
 from app.services.user_common import IdentityAlreadyExistsError, required_user_view
 
@@ -334,18 +333,6 @@ class TournamentParticipantService:
     def _tournament_day(self) -> date:
         return resolve_tournament_day(self.clock, self.tournament_day_start_hour)
 
-    async def _result_capabilities(
-        self,
-        session: AsyncSession,
-        tournament: Tournament,
-    ) -> tuple[KnockoutMode, bool]:
-        rule_row = await TournamentTypeRepository(session).get_rule_capabilities(
-            tournament.tournament_type_id
-        )
-        if rule_row is None:
-            return KnockoutMode.NONE, False
-        return rule_row.knockout_mode, bool(rule_row.supports_bonus_points)
-
     async def _results_view(
         self,
         session: AsyncSession,
@@ -373,7 +360,7 @@ class TournamentParticipantService:
             for row in result_rows
         ]
         players.sort(key=lambda player: player.display_name.casefold())
-        knockout_mode, supports_bonus_points = await self._result_capabilities(
+        rules = await tournament_runtime_rules_resolver.load(
             session,
             tournament,
         )
@@ -385,8 +372,11 @@ class TournamentParticipantService:
                 session,
                 tournament.id,
             ),
-            knockout_mode=knockout_mode.value,
-            supports_bonus_points=supports_bonus_points,
+            knockout_mode=rules.knockout_mode.value,
+            supports_bonus_points=rules.supports_bonus_points,
+            knockout_enabled=rules.knockout_enabled,
+            big_knockout_enabled=rules.big_knockout_enabled,
+            configured_prize_places=rules.required_places,
         )
 
     async def _require_tournament_result_player(

@@ -15,11 +15,16 @@ readonly REMOTE_NAME="${GAMBIT_DEPLOY_REMOTE:-origin}"
 readonly DEPLOY_BRANCH="${GAMBIT_DEPLOY_BRANCH:-main}"
 readonly HEALTH_ATTEMPTS="${GAMBIT_HEALTH_ATTEMPTS:-12}"
 readonly HEALTH_DELAY_SECONDS="${GAMBIT_HEALTH_DELAY_SECONDS:-2}"
+readonly LOCK_PATH="${GAMBIT_DEPLOY_LOCK_PATH:-/tmp/gambit-deploy.lock}"
 
 stage="preflight"
 service_stopped=false
 service_start_attempted=false
 backup_path=""
+backup_sha256=""
+source_commit=""
+source_revision=""
+expected_head=""
 
 log_stage() {
     printf '\n[%s]\n' "$1"
@@ -56,10 +61,69 @@ require_command() {
     }
 }
 
+remote_alembic_head() {
+    local target_ref="$1"
+    local file content revision parent candidate
+    local -a revisions=()
+    local -a parents=()
+    local -a heads=()
+
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        content="$(git -C "$REPO_ROOT" show "$target_ref:$file")"
+        revision="$(
+            printf '%s\n' "$content" \
+                | sed -nE 's/^revision[^=]*=[[:space:]]*"([^"]+)".*/\1/p' \
+                | head -n 1
+        )"
+        parent="$(
+            printf '%s\n' "$content" \
+                | sed -nE 's/^down_revision[^=]*=[[:space:]]*"([^"]+)".*/\1/p' \
+                | head -n 1
+        )"
+        if [[ -z "$revision" ]]; then
+            printf 'Cannot read Alembic revision from %s at %s.\n' "$file" "$target_ref" >&2
+            return 1
+        fi
+        revisions+=("$revision")
+        [[ -z "$parent" ]] || parents+=("$parent")
+    done < <(
+        git -C "$REPO_ROOT" ls-tree -r --name-only "$target_ref" -- \
+            backend/alembic/versions
+    )
+
+    if ((${#revisions[@]} == 0)); then
+        printf 'No Alembic revisions found at %s.\n' "$target_ref" >&2
+        return 1
+    fi
+    for candidate in "${revisions[@]}"; do
+        local referenced=false
+        for parent in "${parents[@]}"; do
+            if [[ "$candidate" == "$parent" ]]; then
+                referenced=true
+                break
+            fi
+        done
+        [[ "$referenced" == true ]] || heads+=("$candidate")
+    done
+    if ((${#heads[@]} != 1)); then
+        printf 'Expected exactly one Alembic head at %s, found %s.\n' \
+            "$target_ref" "${#heads[@]}" >&2
+        return 1
+    fi
+    printf '%s\n' "${heads[0]}"
+}
+
 log_stage "$stage"
-for command_name in git uv sqlite3 curl sudo systemctl journalctl; do
+for command_name in git uv sqlite3 curl sudo systemctl journalctl sha256sum flock fuser sed awk head; do
     require_command "$command_name"
 done
+
+exec 9>"$LOCK_PATH"
+if ! flock -n 9; then
+    printf 'Another Gambit deployment is already running (lock: %s).\n' "$LOCK_PATH" >&2
+    false
+fi
 
 actual_root="$(git -C "$REPO_ROOT" rev-parse --show-toplevel)"
 if [[ "$actual_root" != "$REPO_ROOT" ]]; then
@@ -82,18 +146,42 @@ if [[ "$current_branch" != "$DEPLOY_BRANCH" ]]; then
     printf 'Expected branch %s, found %s.\n' "$DEPLOY_BRANCH" "$current_branch" >&2
     false
 fi
+source_commit="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+source_revision_output="$(cd "$BACKEND_DIR" && uv run alembic current)"
+source_revision="${source_revision_output%% *}"
+if [[ -z "$source_revision" || "$source_revision_output" == *$'\n'* ]]; then
+    printf 'Cannot determine one current Alembic revision: %s\n' "$source_revision_output" >&2
+    false
+fi
 
-stage="update"
+stage="fetch"
 log_stage "$stage"
 git -C "$REPO_ROOT" fetch "$REMOTE_NAME" "$DEPLOY_BRANCH"
-git -C "$REPO_ROOT" merge --ff-only "$REMOTE_NAME/$DEPLOY_BRANCH"
-deployed_commit="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+target_ref="$REMOTE_NAME/$DEPLOY_BRANCH"
+if ! git -C "$REPO_ROOT" merge-base --is-ancestor HEAD "$target_ref"; then
+    printf 'Production checkout cannot fast-forward to %s.\n' "$target_ref" >&2
+    false
+fi
+expected_head="$(remote_alembic_head "$target_ref")"
+
+stage="stop"
+log_stage "$stage"
+sudo systemctl stop "$SERVICE_NAME"
+service_stopped=true
+if sudo systemctl is-active --quiet "$SERVICE_NAME"; then
+    printf '%s is still active after stop.\n' "$SERVICE_NAME" >&2
+    false
+fi
+if sudo fuser "$DB_PATH" >/dev/null 2>&1; then
+    printf 'Another process still has the production database open: %s\n' "$DB_PATH" >&2
+    false
+fi
 
 stage="backup"
 log_stage "$stage"
 mkdir -p "$BACKUP_DIR"
 timestamp="$(date -u +%Y%m%d-%H%M%S)"
-backup_path="$BACKUP_DIR/gambit-before-deploy-${timestamp}-${deployed_commit:0:12}.db"
+backup_path="$BACKUP_DIR/gambit-before-deploy-${timestamp}-${source_commit:0:12}.db"
 if [[ -e "$backup_path" ]]; then
     printf 'Refusing to overwrite existing backup: %s\n' "$backup_path" >&2
     false
@@ -108,11 +196,21 @@ if [[ "$backup_integrity" != "ok" ]]; then
     printf 'SQLite backup integrity check failed: %s\n' "$backup_integrity" >&2
     false
 fi
+backup_foreign_keys="$(sqlite3 "$backup_path" "PRAGMA foreign_key_check;")"
+if [[ -n "$backup_foreign_keys" ]]; then
+    printf 'SQLite backup foreign-key check failed:\n%s\n' "$backup_foreign_keys" >&2
+    false
+fi
+backup_sha256="$(sha256sum "$backup_path" | awk '{print $1}')"
+if [[ ! "$backup_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'Cannot calculate SQLite backup SHA-256: %s\n' "$backup_sha256" >&2
+    false
+fi
 
-stage="stop"
+stage="update"
 log_stage "$stage"
-sudo systemctl stop "$SERVICE_NAME"
-service_stopped=true
+git -C "$REPO_ROOT" merge --ff-only "$target_ref"
+deployed_commit="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 
 stage="dependencies"
 log_stage "$stage"
@@ -120,10 +218,11 @@ log_stage "$stage"
 
 stage="migrate"
 log_stage "$stage"
-expected_head_output="$(cd "$BACKEND_DIR" && uv run alembic heads)"
-expected_head="${expected_head_output%% *}"
-if [[ -z "$expected_head" || "$expected_head_output" == *$'\n'* ]]; then
-    printf 'Expected exactly one Alembic head, got: %s\n' "$expected_head_output" >&2
+checked_out_head_output="$(cd "$BACKEND_DIR" && uv run alembic heads)"
+checked_out_head="${checked_out_head_output%% *}"
+if [[ "$checked_out_head" != "$expected_head" || "$checked_out_head_output" == *$'\n'* ]]; then
+    printf 'Checked-out Alembic head mismatch: current=%s expected=%s\n' \
+        "$checked_out_head_output" "$expected_head" >&2
     false
 fi
 (cd "$BACKEND_DIR" && uv run alembic upgrade head)
@@ -132,6 +231,19 @@ current_revision="${current_revision_output%% *}"
 if [[ "$current_revision" != "$expected_head" ]]; then
     printf 'Alembic revision mismatch: current=%s expected=%s\n' \
         "$current_revision" "$expected_head" >&2
+    false
+fi
+
+stage="database-check"
+log_stage "$stage"
+database_foreign_keys="$(sqlite3 "$DB_PATH" "PRAGMA foreign_key_check;")"
+if [[ -n "$database_foreign_keys" ]]; then
+    printf 'Production database foreign-key check failed:\n%s\n' "$database_foreign_keys" >&2
+    false
+fi
+database_integrity="$(sqlite3 "$DB_PATH" "PRAGMA integrity_check;")"
+if [[ "$database_integrity" != "ok" ]]; then
+    printf 'Production database integrity check failed: %s\n' "$database_integrity" >&2
     false
 fi
 
@@ -175,3 +287,6 @@ printf 'Alembic revision: %s\n' "$post_start_revision"
 printf 'Service state: active\n'
 printf 'Health result: ok (%s)\n' "$HEALTH_URL"
 printf 'Database backup: %s\n' "$backup_path"
+printf 'Database backup SHA-256: %s\n' "$backup_sha256"
+printf 'Previous git commit: %s\n' "$source_commit"
+printf 'Previous Alembic revision: %s\n' "$source_revision"

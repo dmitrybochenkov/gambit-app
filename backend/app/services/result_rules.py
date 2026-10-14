@@ -29,16 +29,28 @@ def validate_game_results(results: TournamentResultsView) -> list[str]:
         errors.append("Дублируются места: " + ", ".join(str(place) for place in duplicates) + ".")
     small_knockouts = sum(player.knockouts_count for player in results.players)
     big_knockouts = sum(player.big_knockouts_count for player in results.players)
-    if results.knockout_mode == KnockoutMode.SMALL.value and small_knockouts <= 0:
-        errors.append("Введи хотя бы один 🥊.")
-    if (
-        results.knockout_mode
+    knockout_enabled = (
+        results.knockout_enabled
+        if results.knockout_enabled is not None
+        else results.knockout_mode
+        in {
+            KnockoutMode.SMALL.value,
+            KnockoutMode.SMALL_BIG.value,
+            KnockoutMode.MAIN_KO.value,
+        }
+    )
+    big_knockout_enabled = (
+        results.big_knockout_enabled
+        if results.big_knockout_enabled is not None
+        else results.knockout_mode
         in {
             KnockoutMode.SMALL_BIG.value,
             KnockoutMode.MAIN_KO.value,
         }
-        and (small_knockouts + big_knockouts) <= 0
-    ):
+    )
+    if knockout_enabled and not big_knockout_enabled and small_knockouts <= 0:
+        errors.append("Введи хотя бы один 🥊.")
+    if big_knockout_enabled and (small_knockouts + big_knockouts) <= 0:
         errors.append("Введи хотя бы один 🥊 или 👑🥊.")
     return errors
 
@@ -117,11 +129,16 @@ def result_field_is_allowed(
     knockout_mode: str,
     field: ResultField,
     supports_bonus_points: bool = False,
+    *,
+    knockout_enabled: bool | None = None,
+    big_knockout_enabled: bool | None = None,
 ) -> bool:
     return is_result_field_allowed(
         field=field,
         knockout_mode=knockout_mode,
         supports_bonus_points=supports_bonus_points,
+        knockout_enabled=knockout_enabled,
+        big_knockout_enabled=big_knockout_enabled,
     )
 
 
@@ -138,6 +155,8 @@ def editable_result_fields(results: TournamentResultsView) -> list[ResultField]:
             results.knockout_mode,
             field,
             results.supports_bonus_points,
+            knockout_enabled=results.knockout_enabled,
+            big_knockout_enabled=results.big_knockout_enabled,
         )
     ]
 

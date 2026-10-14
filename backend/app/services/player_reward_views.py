@@ -29,7 +29,7 @@ def reward_view(row: PlayerRewardSourceRow) -> PlayerRewardView:
         source_place=row.reward.source_place,
         source_tournament_id=row.reward.source_tournament_id,
         source_tournament_date=row.tournament.date,
-        source_tournament_name=row.tournament_type.name,
+        source_tournament_name=row.tournament_type_name,
         valid_through=row.reward.valid_through,
         issued_at=row.reward.issued_at,
         reward_type=reward_type.value if hasattr(reward_type, "value") else str(reward_type),

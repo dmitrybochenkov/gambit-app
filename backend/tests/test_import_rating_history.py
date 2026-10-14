@@ -69,6 +69,22 @@ def create_database(path: Path) -> None:
             )
             VALUES (7, 'legacy_unknown', 'Неопределенный турнир', 'Турнир', '?',
                     0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            INSERT INTO constructor_tournament_types (
+                id, name, description, calendar_prefix, is_archived, created_at, updated_at
+            )
+            VALUES (1, 'Неопределенный турнир', NULL, '?', 1,
+                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            INSERT INTO tournament_variants (
+                id, tournament_type_id, legacy_tournament_type_id, variant_number,
+                fingerprint, knockout_enabled, knockout_points,
+                big_knockout_enabled, big_knockout_points, supports_bonus_points,
+                common_prize_multiplier, is_archived, is_legacy_unknown,
+                created_at, updated_at
+            )
+            VALUES (1, 1, 7, 1,
+                    '0000000000000000000000000000000000000000000000000000000000000000',
+                    0, NULL, 0, NULL, 0, 1, 1, 1,
+                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
             """
         )
         connection.commit()

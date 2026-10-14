@@ -168,7 +168,11 @@ from app.services.dto.statistics.profile import (
     PlayerProfileHonourView,
     PlayerProfileView,
 )
-from app.services.dto.statistics.rating import PointsRatingView, RatingResultView
+from app.services.dto.statistics.rating import (
+    PointsRatingView,
+    RatingAchievementView,
+    RatingResultView,
+)
 from app.services.dto.tournaments import (
     SuperadminOpenTournamentListItemView,
     SuperadminTournamentHubView,
@@ -590,28 +594,28 @@ def test_superadmin_calendar_month_uses_codes_without_registration_counts() -> N
         ),
         tournament_types=(
             TournamentCalendarMonthTypeView(
-                id=1, name="Баунти турнир", short_name="Баунти", calendar_code="B"
+                variant_id=1, name="Баунти турнир", short_name="Баунти", calendar_code="B"
             ),
             TournamentCalendarMonthTypeView(
-                id=7,
+                variant_id=7,
                 name="Неопределенный турнир",
                 short_name="Турнир",
                 calendar_code="?",
             ),
             TournamentCalendarMonthTypeView(
-                id=8, name="Bounty", short_name="Bounty", calendar_code="B2"
+                variant_id=8, name="Bounty", short_name="Bounty", calendar_code="B2"
             ),
             TournamentCalendarMonthTypeView(
-                id=9, name="Classic", short_name="Classic", calendar_code="C2"
+                variant_id=9, name="Classic", short_name="Classic", calendar_code="C2"
             ),
             TournamentCalendarMonthTypeView(
-                id=10, name="Freezeout", short_name="Freezeout", calendar_code="F2"
+                variant_id=10, name="Freezeout", short_name="Freezeout", calendar_code="F2"
             ),
             TournamentCalendarMonthTypeView(
-                id=11, name="Deep Stack", short_name="Deep Stack", calendar_code="D"
+                variant_id=11, name="Deep Stack", short_name="Deep Stack", calendar_code="D"
             ),
             TournamentCalendarMonthTypeView(
-                id=12,
+                variant_id=12,
                 name="White Party Tournament",
                 short_name="White Party",
                 calendar_code="WP",
@@ -772,7 +776,7 @@ def test_superadmin_calendar_month_keyboard_has_format_help_above_back() -> None
         tournament_calendar_month_view(),
         tournament_types=(
             TournamentCalendarMonthTypeView(
-                id=1,
+                variant_id=1,
                 name="Классика",
                 short_name="Классика",
                 calendar_code="C",
@@ -814,7 +818,7 @@ def test_superadmin_calendar_format_help_keyboard_is_paged_with_codes_and_short_
         weeks=(),
         tournament_types=tuple(
             TournamentCalendarMonthTypeView(
-                id=index,
+                variant_id=index,
                 name=name,
                 short_name=name,
                 calendar_code=code,
@@ -865,10 +869,16 @@ def test_calendar_format_help_distinguishes_types_with_same_short_name() -> None
         weeks=(),
         tournament_types=(
             TournamentCalendarMonthTypeView(
-                id=1, name="Классика 2025", short_name="Классика", calendar_code="C"
+                variant_id=1,
+                name="Классика 2025",
+                short_name="Классика",
+                calendar_code="C",
             ),
             TournamentCalendarMonthTypeView(
-                id=2, name="Классика 2026", short_name="Классика", calendar_code="C2"
+                variant_id=2,
+                name="Классика 2026",
+                short_name="Классика",
+                calendar_code="C2",
             ),
         ),
     )
@@ -906,7 +916,10 @@ def test_superadmin_calendar_format_help_keyboard_clamps_out_of_range_pages() ->
         weeks=(),
         tournament_types=tuple(
             TournamentCalendarMonthTypeView(
-                id=index, name=f"Type {index}", short_name=f"Type {index}", calendar_code="T"
+                variant_id=index,
+                name=f"Type {index}",
+                short_name=f"Type {index}",
+                calendar_code="T",
             )
             for index in range(1, 8)
         ),
@@ -939,10 +952,10 @@ def test_superadmin_calendar_format_help_keyboard_omits_pagination_for_single_pa
         weeks=(),
         tournament_types=(
             TournamentCalendarMonthTypeView(
-                id=1, name="Bounty", short_name="Bounty", calendar_code="B"
+                variant_id=1, name="Bounty", short_name="Bounty", calendar_code="B"
             ),
             TournamentCalendarMonthTypeView(
-                id=2, name="Classic", short_name="Classic", calendar_code="C"
+                variant_id=2, name="Classic", short_name="Classic", calendar_code="C"
             ),
         ),
     )
@@ -958,7 +971,7 @@ def test_superadmin_calendar_format_help_keyboard_omits_pagination_for_single_pa
 
 def test_superadmin_calendar_format_detail_is_db_driven() -> None:
     detail = TournamentCalendarFormatDetailView(
-        id=1,
+        variant_id=1,
         code="main_ko",
         name="MAIN KO",
         calendar_code="MK",
@@ -1000,7 +1013,7 @@ async def test_superadmin_calendar_format_help_changes_markup_only(
         weeks=(),
         tournament_types=(
             TournamentCalendarMonthTypeView(
-                id=1, name="Bounty", short_name="Bounty", calendar_code="B"
+                variant_id=1, name="Bounty", short_name="Bounty", calendar_code="B"
             ),
         ),
     )
@@ -1041,7 +1054,7 @@ async def test_superadmin_calendar_format_detail_and_back_keep_source_month(
 ) -> None:
     month_view = TournamentCalendarMonthView(year=2026, month=10, weeks=())
     detail = TournamentCalendarFormatDetailView(
-        id=16,
+        variant_id=16,
         code="main_ko",
         name="MAIN KO",
         calendar_code="MK",
@@ -1074,7 +1087,7 @@ async def test_superadmin_calendar_format_detail_and_back_keep_source_month(
             year=2026,
             month=10,
             page=1,
-            tournament_type_id=16,
+            variant_id=16,
         ),
         state,
     )
@@ -1092,7 +1105,8 @@ async def test_superadmin_calendar_format_detail_and_back_keep_source_month(
         1,
         year=2026,
         month=10,
-        tournament_type_id=16,
+        variant_id=16,
+        tournament_type_id=0,
     )
     planning_service.get_calendar_month.assert_awaited_once_with(1, year=2026, month=10)
     assert "<b>MAIN KO</b>\n\nОписание из базы" in message.edit_text.await_args_list[0].args[0]
@@ -1108,7 +1122,7 @@ async def test_superadmin_calendar_format_list_back_restores_calendar_keyboard_o
         weeks=(),
         tournament_types=(
             TournamentCalendarMonthTypeView(
-                id=1,
+                variant_id=1,
                 name="Классика",
                 short_name="Классика",
                 calendar_code="C",
@@ -1149,14 +1163,14 @@ async def test_superadmin_calendar_format_list_back_restores_calendar_keyboard_o
 def test_superadmin_calendar_type_picker_uses_service_version_labels() -> None:
     keyboard = superadmin_tournaments_kb.calendar_type_keyboard(
         options=[
-            TournamentCalendarTypeOptionView(id=8, code="bounty_v2", name="Bounty"),
-            TournamentCalendarTypeOptionView(id=2, code="classic", name="Классика"),
-            TournamentCalendarTypeOptionView(id=9, code="classic_v2", name="Classic"),
-            TournamentCalendarTypeOptionView(id=23, code="classic_v3", name="Классика 3"),
-            TournamentCalendarTypeOptionView(id=10, code="freezeout_v2", name="Freezeout"),
-            TournamentCalendarTypeOptionView(id=11, code="deep_stack", name="Deep Stack"),
+            TournamentCalendarTypeOptionView(variant_id=8, code="bounty_v2", name="Bounty"),
+            TournamentCalendarTypeOptionView(variant_id=2, code="classic", name="Классика"),
+            TournamentCalendarTypeOptionView(variant_id=9, code="classic_v2", name="Classic"),
+            TournamentCalendarTypeOptionView(variant_id=23, code="classic_v3", name="Классика 3"),
+            TournamentCalendarTypeOptionView(variant_id=10, code="freezeout_v2", name="Freezeout"),
+            TournamentCalendarTypeOptionView(variant_id=11, code="deep_stack", name="Deep Stack"),
             TournamentCalendarTypeOptionView(
-                id=12,
+                variant_id=12,
                 code="white_party",
                 name="White Party Tournament",
             ),
@@ -1184,7 +1198,7 @@ def test_superadmin_calendar_type_picker_uses_service_version_labels() -> None:
 def test_calendar_type_picker_paginates_without_overlap_and_clamps_pages() -> None:
     options = [
         TournamentCalendarTypeOptionView(
-            id=index,
+            variant_id=index,
             code=f"type_{index}",
             name=f"Format {index:02d}",
             calendar_code=f"T{index}",
@@ -1362,14 +1376,14 @@ async def test_weekly_template_editor_draft_cancel_and_save_preserve_week_contex
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixed = WeeklyTemplateTypeView(
-        id=10,
+        variant_id=10,
         code="freeroll",
         name="Freeroll",
         calendar_code="FR",
         is_creatable=True,
     )
     second = WeeklyTemplateTypeView(
-        id=11,
+        variant_id=11,
         code="bounty_v3",
         name="Bounty",
         calendar_code="B3",
@@ -1489,7 +1503,7 @@ async def test_weekly_template_editor_draft_cancel_and_save_preserve_week_contex
     )
     planning_service.replace_weekly_template.assert_awaited_once_with(
         1,
-        tournament_type_ids_by_weekday={
+        variant_ids_by_weekday={
             weekday: ((10, 11) if weekday == 3 else ()) for weekday in range(7)
         },
     )
@@ -1517,7 +1531,7 @@ async def test_manual_create_format_management_returns_to_same_date_and_page(
 ) -> None:
     options = [
         TournamentCalendarTypeOptionView(
-            id=index,
+            variant_id=index,
             code=f"type_{index}",
             name=f"Format {index:02d}",
             calendar_code=f"T{index}",
@@ -1526,7 +1540,7 @@ async def test_manual_create_format_management_returns_to_same_date_and_page(
     ]
     formats = [
         TournamentFormatView(
-            id=option.id,
+            id=option.variant_id,
             code=option.code,
             name=option.name,
             calendar_code=option.calendar_code or "?",
@@ -1679,7 +1693,7 @@ async def test_manual_format_management_ignores_stale_weekly_template_draft(
         callback,
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DISABLE_PREVIEW,
-            tournament_type_id=21,
+            variant_id=21,
         ),
         state,
     )
@@ -1689,7 +1703,7 @@ async def test_manual_format_management_ignores_stale_weekly_template_draft(
         callback,
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DISABLE_CONFIRM,
-            tournament_type_id=21,
+            variant_id=21,
         ),
         state,
     )
@@ -1708,11 +1722,13 @@ async def test_manual_format_management_ignores_stale_weekly_template_draft(
 
 def test_calendar_type_pagination_uses_canonical_display_label_order() -> None:
     options = [
-        TournamentCalendarTypeOptionView(id=index, code=f"alpha_{index}", name=f"Alpha {index}")
+        TournamentCalendarTypeOptionView(
+            variant_id=index, code=f"alpha_{index}", name=f"Alpha {index}"
+        )
         for index in range(1, 6)
     ] + [
-        TournamentCalendarTypeOptionView(id=2, code="bounty_v3", name="Bounty"),
-        TournamentCalendarTypeOptionView(id=1, code="bounty_v2", name="Bounty"),
+        TournamentCalendarTypeOptionView(variant_id=2, code="bounty_v3", name="Bounty"),
+        TournamentCalendarTypeOptionView(variant_id=1, code="bounty_v2", name="Bounty"),
     ]
 
     first_page = superadmin_tournaments_kb.calendar_type_keyboard(
@@ -1741,15 +1757,15 @@ def test_calendar_type_pagination_uses_canonical_display_label_order() -> None:
 def test_classic_display_names_remain_adjacent_across_picker_page_boundary() -> None:
     options = [
         TournamentCalendarTypeOptionView(
-            id=index,
+            variant_id=index,
             code=f"earlier_{index}",
             name=name,
         )
         for index, name in enumerate(("Альфа", "Бета", "Вега", "Гамма", "Дельта"), start=20)
     ] + [
-        TournamentCalendarTypeOptionView(id=2, code="classic", name="Классика"),
-        TournamentCalendarTypeOptionView(id=9, code="classic_v2", name="Classic"),
-        TournamentCalendarTypeOptionView(id=23, code="classic_v3", name="Классика 3"),
+        TournamentCalendarTypeOptionView(variant_id=2, code="classic", name="Классика"),
+        TournamentCalendarTypeOptionView(variant_id=9, code="classic_v2", name="Classic"),
+        TournamentCalendarTypeOptionView(variant_id=23, code="classic_v3", name="Классика 3"),
     ]
 
     first_page = superadmin_tournaments_kb.calendar_type_keyboard(
@@ -1917,7 +1933,7 @@ async def test_tournament_format_detail_action_opens_full_admin_card(
         callback,
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DETAIL,
-            tournament_type_id=21,
+            variant_id=21,
         ),
         state,
     )
@@ -1954,7 +1970,7 @@ async def test_tournament_format_navigation_preserves_draft_and_disable_updates_
                 weekday=weekday,
                 tournament_types=(
                     WeeklyTemplateTypeView(
-                        id=10,
+                        variant_id=10,
                         code="bounty_v3",
                         name="Bounty",
                         calendar_code="B3",
@@ -1999,7 +2015,7 @@ async def test_tournament_format_navigation_preserves_draft_and_disable_updates_
         callback,
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DISABLE_PREVIEW,
-            tournament_type_id=21,
+            variant_id=21,
         ),
         state,
     )
@@ -2012,7 +2028,7 @@ async def test_tournament_format_navigation_preserves_draft_and_disable_updates_
         callback,
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DISABLE_CONFIRM,
-            tournament_type_id=21,
+            variant_id=21,
         ),
         state,
     )
@@ -2058,7 +2074,7 @@ async def test_tournament_format_failed_disable_preserves_fsm_draft(
         callback,
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DISABLE_CONFIRM,
-            tournament_type_id=21,
+            variant_id=21,
         ),
         state,
     )
@@ -2079,7 +2095,7 @@ async def test_tournament_format_failed_disable_preserves_fsm_draft(
         ),
         superadmin_tournaments_kb.TournamentFormatCallback(
             action=superadmin_tournaments_kb.TournamentFormatAction.DISABLE_CONFIRM,
-            tournament_type_id=0,
+            variant_id=0,
         ),
     ],
 )
@@ -2115,13 +2131,16 @@ async def test_weekly_autofill_initializes_and_edits_one_off_fsm_draft(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bounty = TournamentCalendarTypeOptionView(
-        id=10, code="bounty_v3", name="Bounty", calendar_code="B3"
+        variant_id=10, code="bounty_v3", name="Bounty", calendar_code="B3"
     )
     freeroll = TournamentCalendarTypeOptionView(
-        id=11, code="freeroll", name="Freeroll", calendar_code="FR"
+        variant_id=11, code="freeroll", name="Freeroll", calendar_code="FR"
     )
     month_main = TournamentCalendarTypeOptionView(
-        id=12, code="month_main", name="Month Main Tournament", calendar_code="MM"
+        variant_id=12,
+        code="month_main",
+        name="Month Main Tournament",
+        calendar_code="MM",
     )
     preview = TournamentCalendarAutofillPreviewView(
         week_start=date(2026, 9, 28),
@@ -2139,7 +2158,7 @@ async def test_weekly_autofill_initializes_and_edits_one_off_fsm_draft(
                     item
                     for item in (
                         WeeklyTemplateTypeView(
-                            id=option.id,
+                            variant_id=option.variant_id,
                             code=option.code,
                             name=option.name,
                             calendar_code=option.calendar_code or "?",
@@ -2147,7 +2166,8 @@ async def test_weekly_autofill_initializes_and_edits_one_off_fsm_draft(
                         )
                         for option in (bounty, freeroll, month_main)
                     )
-                    if item.id in ({10} if weekday == 2 else {11} if weekday == 4 else set())
+                    if item.variant_id
+                    in ({10} if weekday == 2 else {11} if weekday == 4 else set())
                 ),
             )
             for weekday in range(7)
@@ -2232,7 +2252,7 @@ async def test_weekly_autofill_initializes_and_edits_one_off_fsm_draft(
         superadmin_tournaments_kb.WeeklyAutofillCallback(
             action=superadmin_tournaments_kb.WeeklyAutofillAction.SELECT,
             weekday=5,
-            tournament_type_id=12,
+            variant_id=12,
         ),
         state,
     )
@@ -2249,7 +2269,7 @@ async def test_weekly_autofill_initializes_and_edits_one_off_fsm_draft(
     )
     command = planning_service.create_calendar_autofill_draft.await_args.args[1]
     assert isinstance(command, TournamentCalendarDraftCommand)
-    assert [(item.tournament_date, item.tournament_type_id) for item in command.tournaments] == [
+    assert [(item.tournament_date, item.variant_id) for item in command.tournaments] == [
         (date(2026, 9, 30), 10),
         (date(2026, 10, 3), 12),
     ]
@@ -2310,7 +2330,7 @@ async def test_weekly_autofill_invalid_callback_preserves_fsm_draft(
 def test_weekly_autofill_type_picker_is_paginated_and_back_targets_draft() -> None:
     options = [
         TournamentCalendarTypeOptionView(
-            id=index,
+            variant_id=index,
             code=f"type_{index}",
             name=f"Type {index}",
             calendar_code=f"T{index}",
@@ -2444,13 +2464,13 @@ async def test_weekly_autofill_nested_back_and_cancel_preserve_then_clear_draft(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     option = TournamentCalendarTypeOptionView(
-        id=10,
+        variant_id=10,
         code="freeroll",
         name="Freeroll",
         calendar_code="FR",
     )
     template_item = WeeklyTemplateTypeView(
-        id=10,
+        variant_id=10,
         code="freeroll",
         name="Freeroll",
         calendar_code="FR",
@@ -2521,7 +2541,9 @@ async def test_weekly_autofill_nested_back_and_cancel_preserve_then_clear_draft(
 
 def test_weekly_template_add_options_are_paginated() -> None:
     options = [
-        TournamentCalendarTypeOptionView(id=index, code=f"type_{index}", name=f"Type {index}")
+        TournamentCalendarTypeOptionView(
+            variant_id=index, code=f"type_{index}", name=f"Type {index}"
+        )
         for index in range(1, 8)
     ]
 
@@ -2542,7 +2564,7 @@ def test_weekly_template_add_options_are_paginated() -> None:
     [
         (
             superadmin_tournaments_kb.WeeklyTemplateAction.ADD,
-            {"weekday": 9, "tournament_type_id": 10},
+            {"weekday": 9, "variant_id": 10},
         ),
         (
             superadmin_tournaments_kb.WeeklyTemplateAction.CLEAR,
@@ -2554,7 +2576,7 @@ def test_weekly_template_add_options_are_paginated() -> None:
         ),
         (
             superadmin_tournaments_kb.WeeklyTemplateAction.ADD,
-            {"weekday": 3, "tournament_type_id": 999_999},
+            {"weekday": 3, "variant_id": 999_999},
         ),
     ],
 )
@@ -2563,7 +2585,7 @@ async def test_weekly_template_invalid_callback_does_not_mutate_fsm_draft(
     action: superadmin_tournaments_kb.WeeklyTemplateAction,
     callback_fields: dict[str, int],
 ) -> None:
-    option = TournamentCalendarTypeOptionView(id=10, code="freeroll", name="Freeroll")
+    option = TournamentCalendarTypeOptionView(variant_id=10, code="freeroll", name="Freeroll")
     planning_service = SimpleNamespace(
         list_weekly_template_add_options=AsyncMock(return_value=[option]),
     )
@@ -3212,7 +3234,7 @@ def test_mystery_bounty_result_ui_uses_knockouts_and_bonus_without_big_knockouts
     assert "Бонус" in text
     assert "1 Илларионов" in text
     assert "2 НЕ ВВЕДЕНО" in text
-    assert field_buttons == ["🥊 КО", "➕ Доп. очки", "🏁 Место", "❌ Отмена"]
+    assert field_buttons == ["🥊 КО", "➕ Бонус", "🏁 Место", "❌ Отмена"]
     assert "КО" in close_preview
     assert "БКО" not in close_preview
     assert "Бонус" in close_preview
@@ -7028,8 +7050,8 @@ async def test_hall_of_fame_button_shows_message(
     assert second_answer.args[0] == ("Сезон 2026\n🏆 Иван\n💥 Петр")
     assert "reply_markup" not in first_answer.kwargs
     assert "reply_markup" not in second_answer.kwargs
-    assert first_answer.kwargs["parse_mode"] == "Markdown"
-    assert second_answer.kwargs["parse_mode"] == "Markdown"
+    assert first_answer.kwargs["parse_mode"] == "HTML"
+    assert second_answer.kwargs["parse_mode"] == "HTML"
 
 
 async def test_hall_of_fame_season_without_photos_is_text_card() -> None:
@@ -7068,7 +7090,7 @@ async def test_hall_of_fame_season_without_photos_is_text_card() -> None:
 
     message.answer.assert_awaited_once_with(
         "Лето 2026\n🏆 Иван\n💥 Петр",
-        parse_mode="Markdown",
+        parse_mode="HTML",
     )
     message.answer_photo.assert_not_awaited()
     message.answer_media_group.assert_not_awaited()
@@ -7113,7 +7135,7 @@ async def test_hall_of_fame_season_with_one_photo_uses_captioned_photo() -> None
     message.answer_photo.assert_awaited_once_with(
         "champion-photo",
         caption="Лето 2026\n🏆 Иван\n💥 Петр",
-        parse_mode="Markdown",
+        parse_mode="HTML",
     )
     message.answer_media_group.assert_not_awaited()
 
@@ -7168,7 +7190,7 @@ async def test_hall_of_fame_season_with_two_photos_uses_captioned_collage(
     message.answer_photo.assert_awaited_once_with(
         collage,
         caption="Лето 2026\n🏆 Иван\n💥 Петр",
-        parse_mode="Markdown",
+        parse_mode="HTML",
     )
     message.answer_media_group.assert_not_awaited()
 
@@ -7964,6 +7986,16 @@ async def test_rating_callback_edits_selected_rating(
                         display_name="Игрок Первый",
                         total_points=Decimal("120"),
                         tournaments_count=3,
+                        hall_of_fame_achievements=(
+                            RatingAchievementView(
+                                id=1,
+                                kind=HallOfFameAchievementKind.GRAND_KNOCKOUT,
+                                awarded_at=date(2026, 1, 1),
+                                title="Победитель Grand Knockout",
+                                emoji="🥊",
+                                custom_emoji_id="5368324170671202286",
+                            ),
+                        ),
                     )
                 ],
                 current_player_id=1,
@@ -7988,9 +8020,13 @@ async def test_rating_callback_edits_selected_rating(
     )
     message.edit_text.assert_awaited_once()
     assert message.edit_text.await_args.args[0] == (
-        "Рейтинг — текущий сезон\n🎲 - количество турниров\n\n👉 1. *Игрок Первый* — 120 | 🎲 3"
+        "Рейтинг — текущий сезон\n🎲 - количество турниров\n"
+        '<tg-emoji emoji-id="5368324170671202286">🥊</tg-emoji> - '
+        "победитель Grand Knockout\n\n"
+        '👉 1. <b>Игрок Первый</b> <tg-emoji emoji-id="5368324170671202286">'
+        "🥊</tg-emoji> — 120 | 🎲 3"
     )
-    assert message.edit_text.await_args.kwargs["parse_mode"] == "Markdown"
+    assert message.edit_text.await_args.kwargs["parse_mode"] == "HTML"
     buttons = [
         button.text
         for row in message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
@@ -8032,7 +8068,7 @@ async def test_rating_callback_opens_current_player_page(
     await user_rating_handlers.show_rating(callback, callback_data)
 
     assert "11. Игрок 11" in message.edit_text.await_args.args[0]
-    assert "*Игрок 12*" in message.edit_text.await_args.args[0]
+    assert "<b>Игрок 12</b>" in message.edit_text.await_args.args[0]
     buttons = [
         button.text
         for row in message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
@@ -9402,6 +9438,7 @@ async def test_superadmin_tournaments_button_opens_tournament_hub(
     assert message.answer.await_args.args[0] == "🏆 Турниры"
     assert inline_keyboard_texts(message.answer.await_args.kwargs["reply_markup"]) == [
         "📅 Календарь",
+        "⚙️ Конструктор",
         "🔑 Открытые (3)",
         "🔒 Закрытые",
         "⬅️ Назад",

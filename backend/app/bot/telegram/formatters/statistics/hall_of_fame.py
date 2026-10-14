@@ -1,15 +1,18 @@
+from html import escape
+
 from app.bot.telegram.formatters import common as fmt_common
 from app.bot.telegram.formatters.statistics.achievements import (
     ACHIEVEMENT_KIND_ORDER,
     achievement_shows_date,
 )
+from app.bot.telegram.formatters.statistics.custom_emoji import achievement_emoji
 from app.bot.telegram.texts.user import hall_of_fame as hall_texts
 
 
 def message(seasons: list) -> str:
     lines = ["🏆 Зал славы"]
     achievement_types_by_kind = {
-        str(achievement.kind): (achievement.emoji, achievement.title)
+        str(achievement.kind): achievement
         for season in seasons
         for achievement in season.achievements
     }
@@ -18,8 +21,8 @@ def message(seasons: list) -> str:
             [
                 "",
                 *(
-                    f"{achievement_types_by_kind[kind][0]} - "
-                    f"{_lowercase_first(achievement_types_by_kind[kind][1])}"
+                    f"{achievement_emoji(achievement_types_by_kind[kind])} - "
+                    f"{escape(_lowercase_first(achievement_types_by_kind[kind].title))}"
                     for kind in ACHIEVEMENT_KIND_ORDER
                     if kind in achievement_types_by_kind
                 ),
@@ -31,16 +34,14 @@ def message(seasons: list) -> str:
 
 
 def season_caption(season: object) -> str:
-    lines = [fmt_common.markdown_escape(season.season_name)]
+    lines = [escape(season.season_name)]
     for achievement in season.achievements:
         suffix = (
             f" ({achievement.awarded_at:%d.%m.%Y})"
             if achievement_shows_date(achievement.kind)
             else ""
         )
-        lines.append(
-            f"{achievement.emoji} {fmt_common.markdown_escape(achievement.display_name)}{suffix}"
-        )
+        lines.append(f"{achievement_emoji(achievement)} {escape(achievement.display_name)}{suffix}")
     return "\n".join(lines)
 
 

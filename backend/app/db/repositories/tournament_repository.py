@@ -2,11 +2,12 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import String, cast, delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import (
+    ConstructorTournamentType,
     PlayerReward,
     Tournament,
     TournamentCombination,
@@ -14,6 +15,7 @@ from app.db.models import (
     TournamentPublication,
     TournamentResult,
     TournamentType,
+    TournamentVariant,
     User,
     WeeklyTournamentTemplate,
 )
@@ -268,6 +270,23 @@ class TournamentRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_latest_variant_tournament_before(
+        self,
+        target_date: date,
+        variant_ids: tuple[int, ...],
+    ) -> Tournament | None:
+        result = await self.session.execute(
+            select(Tournament)
+            .where(
+                Tournament.date < target_date,
+                Tournament.variant_id.in_(variant_ids),
+                func.strftime("%w", Tournament.date) == str((target_date.weekday() + 1) % 7),
+            )
+            .order_by(Tournament.date.desc(), Tournament.id.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def get_active_tournament_type_by_code(self, code: str) -> TournamentType | None:
         result = await self.session.execute(
             select(TournamentType).where(
@@ -281,8 +300,10 @@ class TournamentRepository:
         result = await self.session.execute(
             select(WeeklyTournamentTemplate)
             .where(WeeklyTournamentTemplate.is_active.is_(True))
-            .join(WeeklyTournamentTemplate.tournament_type)
-            .options(selectinload(WeeklyTournamentTemplate.tournament_type))
+            .options(
+                selectinload(WeeklyTournamentTemplate.tournament_type),
+                selectinload(WeeklyTournamentTemplate.variant),
+            )
             .order_by(
                 WeeklyTournamentTemplate.weekday,
                 WeeklyTournamentTemplate.rotation_order,
@@ -332,16 +353,31 @@ class TournamentRepository:
             func.sum(TournamentResult.knockouts_count + TournamentResult.big_knockouts_count),
             0,
         )
+        tournament_name = func.coalesce(ConstructorTournamentType.name, TournamentType.name)
+        tournament_short_name = func.coalesce(
+            ConstructorTournamentType.name,
+            TournamentType.short_name,
+        )
+        tournament_code = func.coalesce(
+            ConstructorTournamentType.calendar_prefix
+            + cast(TournamentVariant.variant_number, String),
+            TournamentType.code,
+        )
         result = await self.session.execute(
             select(
                 Tournament.id,
                 Tournament.date,
-                TournamentType.name.label("tournament_name"),
-                TournamentType.short_name.label("tournament_short_name"),
-                TournamentType.code.label("tournament_type_code"),
+                tournament_name.label("tournament_name"),
+                tournament_short_name.label("tournament_short_name"),
+                tournament_code.label("tournament_type_code"),
                 tournament_knockouts.label("tournament_knockouts"),
             )
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .join(TournamentResult, TournamentResult.tournament_id == Tournament.id)
             .where(
                 closed_tournament_filter(),
@@ -351,9 +387,9 @@ class TournamentRepository:
             .group_by(
                 Tournament.id,
                 Tournament.date,
-                TournamentType.name,
-                TournamentType.short_name,
-                TournamentType.code,
+                tournament_name,
+                tournament_short_name,
+                tournament_code,
             )
             .order_by(Tournament.date.desc(), Tournament.id.desc())
         )
@@ -379,13 +415,23 @@ class TournamentRepository:
             + TournamentResult.knockout_points
             + TournamentResult.bonus_points
         )
+        tournament_name = func.coalesce(ConstructorTournamentType.name, TournamentType.name)
+        tournament_short_name = func.coalesce(
+            ConstructorTournamentType.name,
+            TournamentType.short_name,
+        )
+        tournament_code = func.coalesce(
+            ConstructorTournamentType.calendar_prefix
+            + cast(TournamentVariant.variant_number, String),
+            TournamentType.code,
+        )
         result = await self.session.execute(
             select(
                 Tournament.id.label("tournament_id"),
                 Tournament.date.label("tournament_date"),
-                TournamentType.name.label("tournament_name"),
-                TournamentType.short_name.label("tournament_short_name"),
-                TournamentType.code.label("tournament_type_code"),
+                tournament_name.label("tournament_name"),
+                tournament_short_name.label("tournament_short_name"),
+                tournament_code.label("tournament_type_code"),
                 func.sum(total_knockouts)
                 .over(partition_by=Tournament.id)
                 .label(
@@ -401,7 +447,12 @@ class TournamentRepository:
                 TournamentResult.bonus_points,
                 total_points.label("total_points"),
             )
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .join(TournamentResult, TournamentResult.tournament_id == Tournament.id)
             .join(User, User.id == TournamentResult.player_id)
             .where(
@@ -453,13 +504,23 @@ class TournamentRepository:
             .correlate(Tournament)
             .scalar_subquery()
         )
+        tournament_name = func.coalesce(ConstructorTournamentType.name, TournamentType.name)
+        tournament_short_name = func.coalesce(
+            ConstructorTournamentType.name,
+            TournamentType.short_name,
+        )
+        tournament_code = func.coalesce(
+            ConstructorTournamentType.calendar_prefix
+            + cast(TournamentVariant.variant_number, String),
+            TournamentType.code,
+        )
         result = await self.session.execute(
             select(
                 Tournament.id.label("tournament_id"),
                 Tournament.date.label("tournament_date"),
-                TournamentType.name.label("tournament_name"),
-                TournamentType.short_name.label("tournament_short_name"),
-                TournamentType.code.label("tournament_type_code"),
+                tournament_name.label("tournament_name"),
+                tournament_short_name.label("tournament_short_name"),
+                tournament_code.label("tournament_type_code"),
                 tournament_knockouts.label("tournament_knockouts"),
                 User.id.label("player_id"),
                 User.display_name,
@@ -471,7 +532,12 @@ class TournamentRepository:
                 TournamentResult.bonus_points,
                 total_points.label("total_points"),
             )
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .join(TournamentResult, TournamentResult.tournament_id == Tournament.id)
             .join(User, User.id == TournamentResult.player_id)
             .where(

@@ -4,7 +4,14 @@ from datetime import date, datetime
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import PlayerReward, Tournament, TournamentType, User
+from app.db.models import (
+    ConstructorTournamentType,
+    PlayerReward,
+    Tournament,
+    TournamentType,
+    TournamentVariant,
+    User,
+)
 from app.db.models.enums import PlayerRewardType
 
 
@@ -12,7 +19,7 @@ from app.db.models.enums import PlayerRewardType
 class PlayerRewardSourceRow:
     reward: PlayerReward
     tournament: Tournament
-    tournament_type: TournamentType
+    tournament_type_name: str
 
 
 @dataclass(frozen=True)
@@ -32,9 +39,18 @@ class PlayerRewardRepository:
         business_date: date,
     ) -> list[PlayerRewardSourceRow]:
         result = await self.session.execute(
-            select(PlayerReward, Tournament, TournamentType)
+            select(
+                PlayerReward,
+                Tournament,
+                func.coalesce(ConstructorTournamentType.name, TournamentType.name),
+            )
             .join(Tournament, Tournament.id == PlayerReward.source_tournament_id)
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .where(
                 PlayerReward.player_id == player_id,
                 PlayerReward.reward_type == PlayerRewardType.PRIZE_STACK_BONUS,
@@ -47,7 +63,7 @@ class PlayerRewardRepository:
             PlayerRewardSourceRow(
                 reward=reward,
                 tournament=tournament,
-                tournament_type=tournament_type,
+                tournament_type_name=tournament_type,
             )
             for reward, tournament, tournament_type in result.all()
         ]
@@ -88,9 +104,18 @@ class PlayerRewardRepository:
 
     async def get_source_row_by_id(self, reward_id: int) -> PlayerRewardSourceRow | None:
         result = await self.session.execute(
-            select(PlayerReward, Tournament, TournamentType)
+            select(
+                PlayerReward,
+                Tournament,
+                func.coalesce(ConstructorTournamentType.name, TournamentType.name),
+            )
             .join(Tournament, Tournament.id == PlayerReward.source_tournament_id)
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .where(PlayerReward.id == reward_id)
         )
         row = result.one_or_none()
@@ -100,7 +125,7 @@ class PlayerRewardRepository:
         return PlayerRewardSourceRow(
             reward=reward,
             tournament=tournament,
-            tournament_type=tournament_type,
+            tournament_type_name=tournament_type,
         )
 
     async def list_for_source(
@@ -110,9 +135,18 @@ class PlayerRewardRepository:
         reward_type: PlayerRewardType,
     ) -> list[PlayerRewardSourceRow]:
         result = await self.session.execute(
-            select(PlayerReward, Tournament, TournamentType)
+            select(
+                PlayerReward,
+                Tournament,
+                func.coalesce(ConstructorTournamentType.name, TournamentType.name),
+            )
             .join(Tournament, Tournament.id == PlayerReward.source_tournament_id)
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .where(
                 PlayerReward.source_tournament_id == source_tournament_id,
                 PlayerReward.reward_type == reward_type,
@@ -123,7 +157,7 @@ class PlayerRewardRepository:
             PlayerRewardSourceRow(
                 reward=reward,
                 tournament=tournament,
-                tournament_type=tournament_type,
+                tournament_type_name=tournament_type,
             )
             for reward, tournament, tournament_type in result.all()
         ]

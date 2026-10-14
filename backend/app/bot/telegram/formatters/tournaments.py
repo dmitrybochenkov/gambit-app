@@ -546,10 +546,16 @@ def _knockout_parameters(
 
 
 def _individual_multiplier_lines(rules: object | None) -> list[str]:
-    if rules is None or rules.prize_place_multiplier == 1:
+    if rules is None:
         return []
-    # The current domain stores one shared coefficient for every selected place.
-    # A future constructor must not imply independently configurable place values.
+    if rules.prize_rules:
+        return [
+            f"    {_number_marker(rule.place)} — ×{_decimal_ru(rule.multiplier)}"
+            for rule in rules.prize_rules
+            if rule.multiplier != 1
+        ]
+    if rules.prize_place_multiplier == 1:
+        return []
     places = _prize_places(rules.prize_place_multiplier_places)
     return [
         f"    {_number_marker(place)} — ×{_decimal_ru(rules.prize_place_multiplier)}"

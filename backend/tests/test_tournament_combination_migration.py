@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 PREVIOUS_REVISION = "7f8a9b0c1d2e"
+TARGET_REVISION = "8a9b0c1d2e3f"
 UNIQUE_CONSTRAINT = "uq_tournament_combinations_tournament_player_type"
 EXPECTED_INDEXES = {
     "ix_tournament_combinations_combination_type",
@@ -69,7 +70,7 @@ def test_repeated_tournament_combinations_migration_preserves_schema_and_rows(
 
     _run_alembic(backend_root, env, "upgrade", PREVIOUS_REVISION)
     _seed_existing_combination(db_path)
-    _run_alembic(backend_root, env, "upgrade", "head")
+    _run_alembic(backend_root, env, "upgrade", TARGET_REVISION)
 
     with sqlite3.connect(db_path) as connection:
         table_sql = connection.execute(
@@ -135,7 +136,7 @@ def test_repeated_tournament_combinations_downgrade_restores_unique_when_valid(
     env = os.environ.copy()
     env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
 
-    _run_alembic(backend_root, env, "upgrade", "head")
+    _run_alembic(backend_root, env, "upgrade", TARGET_REVISION)
     _seed_existing_combination(db_path)
     _run_alembic(backend_root, env, "downgrade", PREVIOUS_REVISION)
 

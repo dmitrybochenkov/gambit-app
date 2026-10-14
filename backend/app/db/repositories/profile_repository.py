@@ -2,11 +2,18 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import String, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.db.models import Tournament, TournamentResult, TournamentType, User
+from app.db.models import (
+    ConstructorTournamentType,
+    Tournament,
+    TournamentResult,
+    TournamentType,
+    TournamentVariant,
+    User,
+)
 from app.db.repositories.result_scopes import closed_tournament_filter
 
 
@@ -134,18 +141,33 @@ class ProfileRepository:
             .correlate(Tournament)
             .scalar_subquery()
         )
+        tournament_name = func.coalesce(ConstructorTournamentType.name, TournamentType.name)
+        tournament_short_name = func.coalesce(
+            ConstructorTournamentType.name,
+            TournamentType.short_name,
+        )
+        tournament_code = func.coalesce(
+            ConstructorTournamentType.calendar_prefix
+            + cast(TournamentVariant.variant_number, String),
+            TournamentType.code,
+        )
         statement = (
             select(
                 Tournament.id.label("tournament_id"),
                 Tournament.date,
-                TournamentType.name.label("tournament_name"),
-                TournamentType.short_name.label("tournament_short_name"),
-                TournamentType.code.label("tournament_type_code"),
+                tournament_name.label("tournament_name"),
+                tournament_short_name.label("tournament_short_name"),
+                tournament_code.label("tournament_type_code"),
                 tournament_knockouts.label("tournament_knockouts"),
                 TournamentResult.place,
             )
             .join(Tournament, Tournament.id == TournamentResult.tournament_id)
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .where(
                 TournamentResult.player_id == player_id,
                 TournamentResult.place.between(1, 5),

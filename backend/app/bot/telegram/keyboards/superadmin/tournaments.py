@@ -11,6 +11,7 @@ from app.bot.telegram.keyboards.admin.common import _adjust_paged_keyboard
 
 class SuperadminTournamentHubAction(StrEnum):
     CALENDAR = "calendar"
+    CONSTRUCTOR = "constructor"
     OPEN = "open"
     CLOSED = "closed"
     BACK = "back"
@@ -120,7 +121,7 @@ class SuperadminTournamentCalendarCallback(
     row: int = 0
     day: str = ""
     tournament_id: int = 0
-    tournament_type_id: int = 0
+    variant_id: int = 0
     page: int = 0
 
 
@@ -132,6 +133,7 @@ class SuperadminTournamentCalendarFormatCallback(
     year: int
     month: int
     page: int = 0
+    variant_id: int = 0
     tournament_type_id: int = 0
 
 
@@ -142,20 +144,20 @@ class WeeklyTemplateCallback(CallbackData, prefix="weekly_template"):
     row: int = 0
     weekday: int = -1
     index: int = -1
-    tournament_type_id: int = 0
+    variant_id: int = 0
     page: int = 0
 
 
 class WeeklyAutofillCallback(CallbackData, prefix="weekly_autofill"):
     action: WeeklyAutofillAction
     weekday: int = -1
-    tournament_type_id: int = 0
+    variant_id: int = 0
     page: int = 0
 
 
 class TournamentFormatCallback(CallbackData, prefix="tournament_format"):
     action: TournamentFormatAction
-    tournament_type_id: int = 0
+    variant_id: int = 0
     page: int = 0
 
 
@@ -173,6 +175,12 @@ def tournament_hub_keyboard(open_tournaments_count: int) -> InlineKeyboardMarkup
         text="📅 Календарь",
         callback_data=SuperadminTournamentHubCallback(
             action=SuperadminTournamentHubAction.CALENDAR
+        ),
+    )
+    builder.button(
+        text="⚙️ Конструктор",
+        callback_data=SuperadminTournamentHubCallback(
+            action=SuperadminTournamentHubAction.CONSTRUCTOR
         ),
     )
     builder.button(
@@ -259,7 +267,8 @@ def calendar_format_help_keyboard(view: object, *, page: int = 0) -> InlineKeybo
                 year=view.year,
                 month=view.month,
                 page=current_page,
-                tournament_type_id=tournament_type.id,
+                variant_id=tournament_type.variant_id or 0,
+                tournament_type_id=tournament_type.tournament_type_id or 0,
             ),
         )
     if total_pages > 1:
@@ -435,7 +444,7 @@ def tournament_format_list_keyboard(
             text=f"{status} {item.calendar_code} — {item.display_name}",
             callback_data=TournamentFormatCallback(
                 action=TournamentFormatAction.DETAIL,
-                tournament_type_id=item.id,
+                variant_id=item.id,
                 page=current_page,
             ),
         )
@@ -461,7 +470,7 @@ def tournament_format_list_keyboard(
 
 
 def tournament_format_detail_keyboard(
-    *, tournament_type_id: int, is_creatable: bool, page: int
+    *, variant_id: int, is_creatable: bool, page: int
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
@@ -472,7 +481,7 @@ def tournament_format_detail_keyboard(
                 if is_creatable
                 else TournamentFormatAction.ENABLE
             ),
-            tournament_type_id=tournament_type_id,
+            variant_id=variant_id,
             page=page,
         ),
     )
@@ -488,14 +497,14 @@ def tournament_format_detail_keyboard(
 
 
 def tournament_format_disable_confirmation_keyboard(
-    *, tournament_type_id: int, page: int
+    *, variant_id: int, page: int
 ) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
         text="🚫 Отключить и убрать",
         callback_data=TournamentFormatCallback(
             action=TournamentFormatAction.DISABLE_CONFIRM,
-            tournament_type_id=tournament_type_id,
+            variant_id=variant_id,
             page=page,
         ),
     )
@@ -503,7 +512,7 @@ def tournament_format_disable_confirmation_keyboard(
         text=labels.ADMIN_CALENDAR_CANCEL,
         callback_data=TournamentFormatCallback(
             action=TournamentFormatAction.DETAIL,
-            tournament_type_id=tournament_type_id,
+            variant_id=variant_id,
             page=page,
         ),
     )
@@ -575,7 +584,7 @@ def weekly_autofill_type_keyboard(
             callback_data=WeeklyAutofillCallback(
                 action=WeeklyAutofillAction.SELECT,
                 weekday=weekday,
-                tournament_type_id=option.id,
+                variant_id=option.variant_id,
             ),
         )
     if total_pages > 1:
@@ -679,7 +688,7 @@ def weekly_template_add_keyboard(
             callback_data=WeeklyTemplateCallback(
                 action=WeeklyTemplateAction.ADD,
                 weekday=weekday,
-                tournament_type_id=option.id,
+                variant_id=option.variant_id,
             ),
         )
     if total_pages > 1:
@@ -739,7 +748,7 @@ def calendar_type_keyboard(
                 row=row,
                 day=day,
                 tournament_id=tournament_id,
-                tournament_type_id=option.id,
+                variant_id=option.variant_id,
                 page=current_page,
             ),
         )
@@ -847,7 +856,7 @@ def calendar_create_preview_keyboard(
     month: int,
     row: int,
     day: str,
-    tournament_type_id: int,
+    variant_id: int,
 ) -> InlineKeyboardMarkup:
     return _confirmation_keyboard(
         confirm=SuperadminTournamentCalendarCallback(
@@ -856,7 +865,7 @@ def calendar_create_preview_keyboard(
             month=month,
             row=row,
             day=day,
-            tournament_type_id=tournament_type_id,
+            variant_id=variant_id,
         ),
         back=SuperadminTournamentCalendarCallback(
             action=SuperadminTournamentCalendarAction.BACK_WEEK,
@@ -874,7 +883,7 @@ def calendar_simple_confirmation_keyboard(
     month: int,
     row: int,
     tournament_id: int = 0,
-    tournament_type_id: int = 0,
+    variant_id: int = 0,
 ) -> InlineKeyboardMarkup:
     return _confirmation_keyboard(
         confirm=SuperadminTournamentCalendarCallback(
@@ -883,7 +892,7 @@ def calendar_simple_confirmation_keyboard(
             month=month,
             row=row,
             tournament_id=tournament_id,
-            tournament_type_id=tournament_type_id,
+            variant_id=variant_id,
         ),
         back=SuperadminTournamentCalendarCallback(
             action=SuperadminTournamentCalendarAction.BACK_WEEK,

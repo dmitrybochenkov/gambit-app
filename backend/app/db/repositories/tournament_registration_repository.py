@@ -5,7 +5,15 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import Tournament, TournamentRegistration, TournamentResult, TournamentType, User
+from app.db.models import (
+    ConstructorTournamentType,
+    Tournament,
+    TournamentRegistration,
+    TournamentResult,
+    TournamentType,
+    TournamentVariant,
+    User,
+)
 from app.db.models.enums import TournamentStatus, UserStatus
 
 
@@ -206,21 +214,27 @@ class TournamentRegistrationRepository:
         self,
         from_date: date,
     ) -> list[TournamentRegistrationCountRow]:
+        tournament_name = func.coalesce(ConstructorTournamentType.name, TournamentType.name)
         result = await self.session.execute(
             select(
                 Tournament.id,
                 Tournament.date,
-                TournamentType.name,
+                tournament_name,
                 func.count(TournamentRegistration.id),
             )
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .join(TournamentRegistration, TournamentRegistration.tournament_id == Tournament.id)
             .where(
                 Tournament.status == TournamentStatus.ACTIVE,
                 Tournament.registration_open.is_(True),
                 Tournament.date >= from_date,
             )
-            .group_by(Tournament.id, Tournament.date, TournamentType.name)
+            .group_by(Tournament.id, Tournament.date, tournament_name)
             .order_by(Tournament.date, Tournament.id)
         )
         return [
@@ -238,9 +252,15 @@ class TournamentRegistrationRepository:
         tournament_id: int,
         from_date: date,
     ) -> TournamentRegistrationsDetailRow | None:
+        tournament_name = func.coalesce(ConstructorTournamentType.name, TournamentType.name)
         tournament_result = await self.session.execute(
-            select(Tournament.id, Tournament.date, TournamentType.name)
-            .join(TournamentType, TournamentType.id == Tournament.tournament_type_id)
+            select(Tournament.id, Tournament.date, tournament_name)
+            .outerjoin(TournamentVariant, TournamentVariant.id == Tournament.variant_id)
+            .outerjoin(
+                ConstructorTournamentType,
+                ConstructorTournamentType.id == TournamentVariant.tournament_type_id,
+            )
+            .outerjoin(TournamentType, TournamentType.id == Tournament.tournament_type_id)
             .where(
                 Tournament.id == tournament_id,
                 Tournament.status == TournamentStatus.ACTIVE,

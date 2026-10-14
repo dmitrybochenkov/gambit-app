@@ -6,6 +6,13 @@ Production project path:
 /opt/apps/gambit
 ```
 
+Production SSH host alias and systemd unit:
+
+```text
+gambit-oz
+gambit.service
+```
+
 Python executable:
 
 ```text
@@ -18,11 +25,15 @@ Database:
 /opt/apps/gambit/data/gambit.db
 ```
 
+The service listens on `127.0.0.1:8100`; its local health endpoint is
+`http://127.0.0.1:8100/health`.
+
 ## Standard Deploy
 
 The deployment invariant is that application code requiring a new schema must
 not serve traffic before the required migrations complete successfully. The
-manual procedure below uses `stop -> update -> migrate -> start` as the current
+manual procedure below uses `preflight -> stop -> backup -> update -> migrate ->
+start` as the current
 conservative fail-safe implementation of that invariant. It is not a permanent
 architectural requirement for every future deployment: automation may preserve
 availability with a different ordering when compatibility and migration safety
@@ -36,7 +47,7 @@ uses the thin SSH wrapper:
 scripts/deploy.sh
 ```
 
-The wrapper connects through the existing `dimension-x` SSH host alias and
+The wrapper connects through the `gambit-oz` SSH host alias and
 runs the authoritative server-side entrypoint. It allocates a PTY only so
 remote `sudo` can prompt when required; it does not open a persistent
 interactive shell, contain credentials, or duplicate deployment steps. Remote
@@ -45,16 +56,20 @@ output and exit status are forwarded to the local terminal.
 Direct server-side fallback:
 
 ```bash
-ssh dimension-x
+ssh gambit-oz
 cd /opt/apps/gambit
 scripts/deploy-production.sh
 ```
 
 `scripts/deploy-production.sh` remains the authoritative deployment mechanism.
-It validates the checkout and production branch, performs a fast-forward-only
-update, creates a consistent SQLite backup, stops `gambit.service`, synchronizes
-dependencies, migrates to the single Alembic head, starts the service, and
-performs bounded service/health/revision checks.
+It validates the checkout and production branch, fetches without changing the
+checkout, verifies a fast-forward and exactly one target Alembic head, stops
+`gambit.service`, rejects another process holding the database open, and creates
+a verified SQLite backup. Only after that consistent backup exists does it
+fast-forward the checkout, synchronize dependencies, migrate to the target
+head, verify the database, start the service, and perform bounded
+service/health/revision checks. A non-blocking deployment lock rejects parallel
+runs.
 
 The wrapper and entrypoint support non-login SSH execution by adding
 `$HOME/.local/bin` to `PATH`, which covers the standard per-user `uv`
@@ -71,34 +86,101 @@ and diagnostics but does not automatically stop or roll back the service. The
 script never runs an automatic Alembic downgrade, database restore, git
 rollback, hard reset, or clean operation.
 
-Backups are created with SQLite's online `.backup` mechanism under
+Backups are created after the service and other known SQLite writers are stopped,
+using SQLite's `.backup` mechanism under
 `/opt/apps/gambit/data/backups` and named
 `gambit-before-deploy-<UTC timestamp>-<commit>.db`. Existing backups are never
-overwritten or pruned automatically.
+overwritten or pruned automatically. Before any checkout update, the backup must
+pass `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, and SHA-256 generation.
+
+### Manual Preflight
+
+The deployment script performs these checks itself. For operator inspection
+before running it:
+
+```bash
+ssh gambit-oz
+cd /opt/apps/gambit
+git branch --show-current
+git status --short
+git fetch origin main
+git merge-base --is-ancestor HEAD origin/main
+cd backend
+uv run alembic current
+uv run alembic heads
+sudo systemctl is-active gambit.service
+curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8100/health
+df -h /opt/apps/gambit/data
+```
+
+The branch must be `main`, tracked/staged files must be clean, the history must
+permit a fast-forward, and the target code must contain exactly one Alembic
+head. `git fetch` updates remote references only; it does not change the checked
+out application.
 
 ### Manual Recovery Reference
 
-For diagnosis or a deliberately supervised recovery, the equivalent critical
-sequence is:
+For diagnosis, the critical deployment sequence is:
 
 ```bash
 cd /opt/apps/gambit
 git fetch origin main
-git merge --ff-only origin/main
+git merge-base --is-ancestor HEAD origin/main
+sudo systemctl stop gambit.service
+sudo systemctl is-active --quiet gambit.service && exit 1 || true
+sudo fuser data/gambit.db
 sqlite3 data/gambit.db ".backup 'data/backups/gambit-manual-backup.db'"
-sudo systemctl stop gambit
+sqlite3 data/backups/gambit-manual-backup.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+sha256sum data/backups/gambit-manual-backup.db
+git merge --ff-only origin/main
 cd backend
 uv sync
 uv run alembic upgrade head
 uv run alembic current
-sudo systemctl start gambit
-sudo systemctl is-active --quiet gambit
+sqlite3 ../data/gambit.db "PRAGMA foreign_key_check; PRAGMA integrity_check;"
+sudo systemctl start gambit.service
+sudo systemctl is-active --quiet gambit.service
 curl --fail --silent http://127.0.0.1:8100/health
 ```
 
-If migration or startup fails, keep the service stopped and investigate. Restore
-the database backup and application revision only as an explicit operator
-decision after identifying which steps completed.
+Use a unique timestamped backup name in a real manual procedure. An empty
+`fuser` result is expected; any process holding the database open must be
+identified and stopped before backup.
+
+If dependency installation, migration, or database verification fails, the
+script leaves the service stopped. It does not downgrade Alembic, restore the
+database, or rewind Git automatically. A start failure means the service is not
+successfully running. A health or post-start revision failure happens after a
+start attempt; the script reports diagnostics without automatically stopping or
+rolling back the service.
+
+### Backup Restore
+
+Restore is an explicit, supervised incident operation. First identify the last
+successful deployment stage and verify the selected backup's recorded SHA-256,
+`PRAGMA integrity_check`, and `PRAGMA foreign_key_check`. Keep all writers
+stopped. Preserve the failed database under a new incident filename, restore
+through SQLite rather than overwriting a live database file, and pair the
+restored schema with its recorded source Git commit:
+
+```bash
+cd /opt/apps/gambit
+sudo systemctl stop gambit.service
+sudo systemctl is-active --quiet gambit.service && exit 1 || true
+sudo fuser data/gambit.db
+sha256sum data/backups/<verified-backup>.db
+sqlite3 data/backups/<verified-backup>.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+mv data/gambit.db data/gambit.failed-$(date -u +%Y%m%d-%H%M%S).db
+sqlite3 data/gambit.db ".restore 'data/backups/<verified-backup>.db'"
+sqlite3 data/gambit.db "PRAGMA integrity_check; PRAGMA foreign_key_check;"
+git switch --detach <recorded-source-git-sha>
+```
+
+Review the restored revision with `uv run alembic current` before deciding to
+start the service. Do not use `alembic downgrade` as a substitute for restoring
+the matching database and application revision. Returning to `main` and
+re-attempting deployment is a separate operator decision after the incident is
+understood.
 
 When `PUBLIC_BASE_URL` is set, webhook deployment requires
 `TELEGRAM_WEBHOOK_SECRET`. Startup fails without it, and webhook updates without
@@ -206,6 +288,7 @@ sqlite3 /opt/apps/gambit/data/gambit.db \
 sha256sum /opt/apps/gambit/data/backups/gambit-before-deploy-*.db | tail -n 1
 ```
 
-Rollback for an application/database migration failure is restore the previous
-application directory/commit and copy the database backup back into place.
-Do not assume `alembic downgrade` is available for irreversible migrations.
+Rollback for an application/database migration failure uses the verified backup
+and its recorded source commit as described above. Do not assume `alembic
+downgrade` is available for irreversible migrations, and never restore while a
+writer is active.
