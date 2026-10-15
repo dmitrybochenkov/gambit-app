@@ -6,7 +6,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.services.tournament_constructor_service import (
     ConstructorTypeDetailView,
-    ConstructorTypeView,
+    ConstructorTypePageView,
+    ConstructorVariantView,
 )
 
 
@@ -29,6 +30,10 @@ class ConstructorAction(StrEnum):
     DISCARD = "discard"
     DISCARD_CONFIRM = "discard_confirm"
     CANCEL_INPUT = "cancel_input"
+    TYPE_PAGE = "type_page"
+    COPY_EXTERNAL = "copy_external"
+    SOURCE_TYPE = "source_type"
+    SOURCE_VARIANT = "source_variant"
 
 
 class ConstructorCallback(CallbackData, prefix="tour_ctor"):
@@ -37,34 +42,42 @@ class ConstructorCallback(CallbackData, prefix="tour_ctor"):
     variant_id: int = 0
     field: str = ""
     index: int = 0
+    source_type_id: int = 0
+    page: int = 0
+    return_page: int = 0
 
 
-def type_list_keyboard(types: tuple[ConstructorTypeView, ...]) -> InlineKeyboardMarkup:
+def type_list_keyboard(view: ConstructorTypePageView) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    for item in types:
+    for item in view.items:
         builder.button(
             text=f"{item.calendar_prefix} · {item.name}",
             callback_data=ConstructorCallback(
-                action=ConstructorAction.TYPE, tournament_type_id=item.id
+                action=ConstructorAction.TYPE,
+                tournament_type_id=item.id,
+                page=view.page,
             ),
         )
+    _pagination(builder, view, ConstructorAction.TYPE_PAGE)
     builder.button(
         text="➕ Создать тип",
-        callback_data=ConstructorCallback(action=ConstructorAction.CREATE_TYPE),
+        callback_data=ConstructorCallback(action=ConstructorAction.CREATE_TYPE, page=view.page),
     )
     builder.button(text="◀️ Назад", callback_data=ConstructorCallback(action=ConstructorAction.BACK))
     builder.adjust(1)
     return builder.as_markup()
 
 
-def type_detail_keyboard(view: ConstructorTypeDetailView) -> InlineKeyboardMarkup:
+def type_detail_keyboard(view: ConstructorTypeDetailView, *, page: int = 0) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     copyable_variants = tuple(item for item in view.variants if not item.spec.is_legacy_unknown)
     if copyable_variants:
         builder.button(
             text="📋 Создать вариант на основе:",
             callback_data=ConstructorCallback(
-                action=ConstructorAction.TYPE, tournament_type_id=view.tournament_type.id
+                action=ConstructorAction.TYPE,
+                tournament_type_id=view.tournament_type.id,
+                page=page,
             ),
         )
         for item in copyable_variants:
@@ -74,18 +87,139 @@ def type_detail_keyboard(view: ConstructorTypeDetailView) -> InlineKeyboardMarku
                     action=ConstructorAction.COPY,
                     tournament_type_id=view.tournament_type.id,
                     variant_id=item.id,
+                    page=page,
                 ),
             )
+    elif not view.variants:
+        builder.button(
+            text="📋 Копировать другой вариант",
+            callback_data=ConstructorCallback(
+                action=ConstructorAction.COPY_EXTERNAL,
+                tournament_type_id=view.tournament_type.id,
+                page=page,
+                return_page=page,
+            ),
+        )
     builder.button(
         text="✏️ Изменить тип",
         callback_data=ConstructorCallback(
             action=ConstructorAction.EDIT_TYPE,
             tournament_type_id=view.tournament_type.id,
+            page=page,
         ),
     )
-    builder.button(text="◀️ Назад", callback_data=ConstructorCallback(action=ConstructorAction.LIST))
+    builder.button(
+        text="◀️ Назад",
+        callback_data=ConstructorCallback(action=ConstructorAction.TYPE_PAGE, page=page),
+    )
     builder.adjust(1)
     return builder.as_markup()
+
+
+def source_type_keyboard(
+    view: ConstructorTypePageView, *, target_type_id: int, return_page: int
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for item in view.items:
+        builder.button(
+            text=f"{item.calendar_prefix} · {item.name}",
+            callback_data=ConstructorCallback(
+                action=ConstructorAction.SOURCE_TYPE,
+                tournament_type_id=target_type_id,
+                source_type_id=item.id,
+                page=view.page,
+                return_page=return_page,
+            ),
+        )
+    _pagination(
+        builder,
+        view,
+        ConstructorAction.COPY_EXTERNAL,
+        tournament_type_id=target_type_id,
+        return_page=return_page,
+    )
+    builder.button(
+        text="◀️ Назад",
+        callback_data=ConstructorCallback(
+            action=ConstructorAction.TYPE,
+            tournament_type_id=target_type_id,
+            page=return_page,
+        ),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def source_variant_keyboard(
+    variants: tuple[ConstructorVariantView, ...],
+    *,
+    target_type_id: int,
+    source_type_id: int,
+    source_page: int,
+    return_page: int,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for item in variants:
+        builder.button(
+            text=item.code,
+            callback_data=ConstructorCallback(
+                action=ConstructorAction.SOURCE_VARIANT,
+                tournament_type_id=target_type_id,
+                source_type_id=source_type_id,
+                variant_id=item.id,
+                return_page=return_page,
+            ),
+        )
+    builder.button(
+        text="◀️ Назад",
+        callback_data=ConstructorCallback(
+            action=ConstructorAction.COPY_EXTERNAL,
+            tournament_type_id=target_type_id,
+            page=source_page,
+            return_page=return_page,
+        ),
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def _pagination(
+    builder: InlineKeyboardBuilder,
+    view: ConstructorTypePageView,
+    action: ConstructorAction,
+    *,
+    tournament_type_id: int = 0,
+    return_page: int = 0,
+) -> None:
+    if view.page > 0:
+        builder.button(
+            text="◀️",
+            callback_data=ConstructorCallback(
+                action=action,
+                tournament_type_id=tournament_type_id,
+                page=view.page - 1,
+                return_page=return_page,
+            ),
+        )
+    builder.button(
+        text=f"Страница {view.page + 1}/{view.total_pages}",
+        callback_data=ConstructorCallback(
+            action=action,
+            tournament_type_id=tournament_type_id,
+            page=view.page,
+            return_page=return_page,
+        ),
+    )
+    if view.page + 1 < view.total_pages:
+        builder.button(
+            text="▶️",
+            callback_data=ConstructorCallback(
+                action=action,
+                tournament_type_id=tournament_type_id,
+                page=view.page + 1,
+                return_page=return_page,
+            ),
+        )
 
 
 def draft_keyboard() -> InlineKeyboardMarkup:

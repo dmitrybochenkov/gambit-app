@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 
 from aiogram import Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot.telegram.formatters import tournament_constructor as fmt
 from app.bot.telegram.handlers.admin.shared import resolve_admin_actor_user_id
 from app.bot.telegram.keyboards.superadmin import tournament_constructor as kb
-from app.bot.telegram.message_edit import edit_message_if_changed
+from app.bot.telegram.message_edit import (
+    edit_message_if_changed,
+    edit_message_reply_markup_by_id_if_changed,
+)
 from app.bot.telegram.states import TournamentConstructorStates
 from app.domain.tournament_constructor import (
     EconomyOperationKind,
@@ -33,6 +38,7 @@ from app.services.tournament_constructor_service import (
 )
 
 router = Router(name="superadmin.tournament_constructor")
+logger = logging.getLogger(__name__)
 
 _DRAFT = "constructor_draft"
 _TYPE_ID = "constructor_type_id"
@@ -41,11 +47,16 @@ _SOURCE_ID = "constructor_source_id"
 _SOURCE_CODE = "constructor_source_code"
 _PENDING = "constructor_pending"
 _TYPE_FORM = "constructor_type_form"
+_TYPE_PAGE = "constructor_type_page"
+_SOURCE_TYPE_ID = "constructor_source_type_id"
+_INITIAL_COPY = "constructor_initial_copy"
+_PROMPT_CHAT_ID = "constructor_prompt_chat_id"
+_PROMPT_MESSAGE_ID = "constructor_prompt_message_id"
 
 
 async def open_constructor(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    await _show_type_list(callback)
+    await _show_type_list(callback, page=0)
 
 
 @router.callback_query(kb.ConstructorCallback.filter())
@@ -57,16 +68,18 @@ async def handle_constructor_callback(
     try:
         actor_id = await resolve_admin_actor_user_id(callback.from_user.id)
         action = callback_data.action
-        if action is kb.ConstructorAction.LIST:
+        if action in {kb.ConstructorAction.LIST, kb.ConstructorAction.TYPE_PAGE}:
             await state.clear()
-            await _show_type_list(callback)
+            await _show_type_list(callback, page=callback_data.page)
         elif action is kb.ConstructorAction.BACK:
             await state.clear()
             from app.bot.telegram.handlers.superadmin.tournaments import _edit_tournament_hub
 
             await _edit_tournament_hub(callback, state)
         elif action is kb.ConstructorAction.TYPE:
-            await _show_type(callback, actor_id, callback_data.tournament_type_id)
+            await _show_type(
+                callback, actor_id, callback_data.tournament_type_id, page=callback_data.page
+            )
         elif action is kb.ConstructorAction.COPY:
             await _start_draft(
                 callback,
@@ -74,6 +87,34 @@ async def handle_constructor_callback(
                 actor_id,
                 callback_data.tournament_type_id,
                 callback_data.variant_id,
+                page=callback_data.page,
+            )
+        elif action is kb.ConstructorAction.COPY_EXTERNAL:
+            await _show_copy_source_types(
+                callback,
+                actor_id,
+                target_type_id=callback_data.tournament_type_id,
+                page=callback_data.page,
+                return_page=callback_data.return_page,
+            )
+        elif action is kb.ConstructorAction.SOURCE_TYPE:
+            await _show_copy_source_variants(
+                callback,
+                actor_id,
+                target_type_id=callback_data.tournament_type_id,
+                source_type_id=callback_data.source_type_id,
+                source_page=callback_data.page,
+                return_page=callback_data.return_page,
+            )
+        elif action is kb.ConstructorAction.SOURCE_VARIANT:
+            await _start_initial_draft(
+                callback,
+                state,
+                actor_id,
+                target_type_id=callback_data.tournament_type_id,
+                source_type_id=callback_data.source_type_id,
+                source_variant_id=callback_data.variant_id,
+                page=callback_data.return_page,
             )
         elif action is kb.ConstructorAction.DRAFT:
             await _show_draft(callback, state)
@@ -104,20 +145,28 @@ async def handle_constructor_callback(
         elif action is kb.ConstructorAction.DISCARD_CONFIRM:
             data = await state.get_data()
             type_id = int(data.get(_TYPE_ID, 0))
+            page = int(data.get(_TYPE_PAGE, 0))
             await state.clear()
-            await _show_type(callback, actor_id, type_id)
+            await _show_type(callback, actor_id, type_id, page=page)
         elif action is kb.ConstructorAction.CANCEL_INPUT:
             data = await state.get_data()
+            if not _is_current_prompt(callback, data):
+                await callback.answer("Эта кнопка уже неактуальна.", show_alert=True)
+                return
+            await _clear_prompt_markup(callback.message, data)
             if _DRAFT in data:
                 await state.set_state(TournamentConstructorStates.editing_draft)
                 await _show_draft(callback, state)
             else:
+                page = int(data.get(_TYPE_PAGE, 0))
                 await state.clear()
-                await _show_type_list(callback)
+                await _show_type_list(callback, page=page)
         elif action is kb.ConstructorAction.CREATE_TYPE:
+            await state.update_data(**{_TYPE_PAGE: callback_data.page})
             await state.set_state(TournamentConstructorStates.creating_type_name)
             await callback.answer()
             await _edit(callback, "Введите название типа турнира:", kb.input_cancel_keyboard())
+            await _store_callback_prompt(callback, state)
         elif action is kb.ConstructorAction.EDIT_TYPE:
             detail = await tournament_constructor_service.get_type_detail(
                 actor_id, callback_data.tournament_type_id
@@ -126,6 +175,7 @@ async def handle_constructor_callback(
                 **{
                     _TYPE_ID: detail.tournament_type.id,
                     _TYPE_FORM: {"mode": "edit"},
+                    _TYPE_PAGE: callback_data.page,
                 }
             )
             await state.set_state(TournamentConstructorStates.creating_type_name)
@@ -136,6 +186,7 @@ async def handle_constructor_callback(
                 "отображаемые коды существующих вариантов, но не их identity:",
                 kb.input_cancel_keyboard(),
             )
+            await _store_callback_prompt(callback, state)
     except AdminAccessDeniedError:
         await callback.answer("Недостаточно прав.", show_alert=True)
     except TournamentConstructorNotFoundError:
@@ -149,11 +200,13 @@ async def enter_type_name(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     form = dict(data.get(_TYPE_FORM, {}))
     form["name"] = message.text.strip()
+    await _clear_prompt_from_message(message, data)
     await state.update_data(**{_TYPE_FORM: form})
     await state.set_state(TournamentConstructorStates.creating_type_description)
-    await message.answer(
+    prompt = await message.answer(
         "Введите описание типа или «-», если описания нет:", reply_markup=kb.input_cancel_keyboard()
     )
+    await _store_message_prompt(prompt, state)
 
 
 @router.message(TournamentConstructorStates.creating_type_description)
@@ -163,11 +216,13 @@ async def enter_type_description(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     form = dict(data.get(_TYPE_FORM, {}))
     form["description"] = None if message.text.strip() == "-" else message.text.strip()
+    await _clear_prompt_from_message(message, data)
     await state.update_data(**{_TYPE_FORM: form})
     await state.set_state(TournamentConstructorStates.creating_type_prefix)
-    await message.answer(
+    prompt = await message.answer(
         "Введите короткий префикс кода (например B):", reply_markup=kb.input_cancel_keyboard()
     )
+    await _store_message_prompt(prompt, state)
 
 
 @router.message(TournamentConstructorStates.creating_type_prefix)
@@ -198,11 +253,13 @@ async def enter_type_prefix(message: Message, state: FSMContext) -> None:
             "Название или префикс некорректны либо уже используются. Введите другой префикс:"
         )
         return
+    await _clear_prompt_from_message(message, data)
+    page = int(data.get(_TYPE_PAGE, 0))
     await state.clear()
-    types = await tournament_constructor_service.list_types(actor_id)
+    detail = await tournament_constructor_service.get_type_detail(actor_id, result.id)
     await message.answer(
-        f"✅ Тип {result.name} сохранён.\n\n{fmt.type_list()}",
-        reply_markup=kb.type_list_keyboard(types),
+        f"✅ Тип {result.name} сохранён.\n\n{fmt.type_detail(detail)}",
+        reply_markup=kb.type_detail_keyboard(detail, page=page),
         parse_mode="HTML",
     )
 
@@ -226,6 +283,7 @@ async def enter_draft_value(message: Message, state: FSMContext) -> None:
     except (ValueError, InvalidOperation, TournamentVariantValidationError):
         await message.answer("Некорректное значение. Проверьте формат и положительные числа.")
         return
+    await _clear_prompt_from_message(message, data)
     await _store_spec(state, spec)
     await state.set_state(TournamentConstructorStates.editing_draft)
     await message.answer(
@@ -235,20 +293,22 @@ async def enter_draft_value(message: Message, state: FSMContext) -> None:
     )
 
 
-async def _show_type_list(callback: CallbackQuery) -> None:
+async def _show_type_list(callback: CallbackQuery, *, page: int) -> None:
     actor_id = await resolve_admin_actor_user_id(callback.from_user.id)
-    types = await tournament_constructor_service.list_types(actor_id)
+    types = await tournament_constructor_service.list_type_page(actor_id, page=page)
     await callback.answer()
     await _edit(callback, fmt.type_list(), kb.type_list_keyboard(types))
 
 
-async def _show_type(callback: CallbackQuery, actor_id: int, type_id: int) -> None:
+async def _show_type(
+    callback: CallbackQuery, actor_id: int, type_id: int, *, page: int = 0
+) -> None:
     detail = await tournament_constructor_service.get_type_detail(actor_id, type_id)
     await callback.answer()
-    await _edit(callback, fmt.type_detail(detail), kb.type_detail_keyboard(detail))
+    await _edit(callback, fmt.type_detail(detail), kb.type_detail_keyboard(detail, page=page))
 
 
-async def _start_draft(callback, state, actor_id, type_id, variant_id):
+async def _start_draft(callback, state, actor_id, type_id, variant_id, *, page=0):
     detail = await tournament_constructor_service.get_type_detail(actor_id, type_id)
     source = next((item for item in detail.variants if item.id == variant_id), None)
     if source is None:
@@ -261,12 +321,87 @@ async def _start_draft(callback, state, actor_id, type_id, variant_id):
             _TYPE_NAME: detail.tournament_type.name,
             _SOURCE_ID: variant_id,
             _SOURCE_CODE: source.code,
+            _TYPE_PAGE: page,
+            _INITIAL_COPY: False,
         }
     )
     await callback.answer()
     await _edit(
         callback,
         fmt.draft(detail.tournament_type.name, source.code, source.spec),
+        kb.draft_keyboard(),
+    )
+
+
+async def _show_copy_source_types(callback, actor_id, *, target_type_id, page, return_page):
+    view = await tournament_constructor_service.list_copy_source_type_page(
+        actor_id, target_type_id=target_type_id, page=page
+    )
+    await callback.answer()
+    await _edit(
+        callback,
+        fmt.source_type_list(has_items=bool(view.items)),
+        kb.source_type_keyboard(view, target_type_id=target_type_id, return_page=return_page),
+    )
+
+
+async def _show_copy_source_variants(
+    callback, actor_id, *, target_type_id, source_type_id, source_page, return_page
+):
+    variants = await tournament_constructor_service.list_copy_source_variants(
+        actor_id, target_type_id=target_type_id, source_type_id=source_type_id
+    )
+    source_detail = await tournament_constructor_service.get_type_detail(actor_id, source_type_id)
+    if not variants:
+        raise TournamentConstructorNotFoundError
+    await callback.answer()
+    await _edit(
+        callback,
+        fmt.source_variant_list(source_detail.tournament_type.name),
+        kb.source_variant_keyboard(
+            variants,
+            target_type_id=target_type_id,
+            source_type_id=source_type_id,
+            source_page=source_page,
+            return_page=return_page,
+        ),
+    )
+
+
+async def _start_initial_draft(
+    callback,
+    state,
+    actor_id,
+    *,
+    target_type_id,
+    source_type_id,
+    source_variant_id,
+    page,
+):
+    target = await tournament_constructor_service.get_type_detail(actor_id, target_type_id)
+    variants = await tournament_constructor_service.list_copy_source_variants(
+        actor_id, target_type_id=target_type_id, source_type_id=source_type_id
+    )
+    source = next((item for item in variants if item.id == source_variant_id), None)
+    if source is None:
+        raise TournamentConstructorNotFoundError
+    await state.set_state(TournamentConstructorStates.editing_draft)
+    await state.update_data(
+        **{
+            _DRAFT: canonical_variant_data(source.spec),
+            _TYPE_ID: target_type_id,
+            _TYPE_NAME: target.tournament_type.name,
+            _SOURCE_TYPE_ID: source_type_id,
+            _SOURCE_ID: source_variant_id,
+            _SOURCE_CODE: source.code,
+            _INITIAL_COPY: True,
+            _TYPE_PAGE: page,
+        }
+    )
+    await callback.answer()
+    await _edit(
+        callback,
+        fmt.draft(target.tournament_type.name, source.code, source.spec),
         kb.draft_keyboard(),
     )
 
@@ -334,6 +469,7 @@ async def _request_value(callback, state, field, index, add=False):
     await state.set_state(TournamentConstructorStates.entering_value)
     await callback.answer()
     await _edit(callback, prompts[field], kb.input_cancel_keyboard())
+    await _store_callback_prompt(callback, state)
 
 
 async def _delete_item(callback, state, field, index):
@@ -429,12 +565,20 @@ async def _toggle(callback, state, field):
 async def _save(callback, state, actor_id):
     data, spec = await _draft(state)
     try:
-        result = await tournament_constructor_service.create_variant_from_copy(
-            actor_id,
-            tournament_type_id=int(data[_TYPE_ID]),
-            source_variant_id=int(data[_SOURCE_ID]),
-            spec=spec,
-        )
+        if data.get(_INITIAL_COPY):
+            result = await tournament_constructor_service.create_initial_variant_from_copy(
+                actor_id,
+                tournament_type_id=int(data[_TYPE_ID]),
+                source_variant_id=int(data[_SOURCE_ID]),
+                spec=spec,
+            )
+        else:
+            result = await tournament_constructor_service.create_variant_from_copy(
+                actor_id,
+                tournament_type_id=int(data[_TYPE_ID]),
+                source_variant_id=int(data[_SOURCE_ID]),
+                spec=spec,
+            )
     except TournamentConstructorUnchangedVariantError:
         await callback.answer("Измените хотя бы один параметр.", show_alert=True)
         return
@@ -442,9 +586,10 @@ async def _save(callback, state, actor_id):
         await callback.answer("Вариант с такими параметрами уже существует.", show_alert=True)
         return
     type_id = int(data[_TYPE_ID])
+    page = int(data.get(_TYPE_PAGE, 0))
     await state.clear()
     await callback.answer(f"Создан вариант {result.code}.", show_alert=True)
-    await _show_type(callback, actor_id, type_id)
+    await _show_type(callback, actor_id, type_id, page=page)
 
 
 async def _draft(state):
@@ -569,3 +714,51 @@ async def _edit(callback, text, markup):
             reply_markup=markup,
             parse_mode="HTML",
         )
+
+
+async def _store_callback_prompt(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.message is None:
+        return
+    await state.update_data(
+        **{
+            _PROMPT_CHAT_ID: callback.message.chat.id,
+            _PROMPT_MESSAGE_ID: callback.message.message_id,
+        }
+    )
+
+
+async def _store_message_prompt(message: Message, state: FSMContext) -> None:
+    await state.update_data(
+        **{
+            _PROMPT_CHAT_ID: message.chat.id,
+            _PROMPT_MESSAGE_ID: message.message_id,
+        }
+    )
+
+
+def _is_current_prompt(callback: CallbackQuery, data: dict) -> bool:
+    return bool(
+        callback.message is not None
+        and callback.message.message_id == int(data.get(_PROMPT_MESSAGE_ID, 0))
+        and callback.message.chat.id == int(data.get(_PROMPT_CHAT_ID, 0))
+    )
+
+
+async def _clear_prompt_from_message(message: Message, data: dict) -> None:
+    await _clear_prompt_markup(message, data)
+
+
+async def _clear_prompt_markup(message, data: dict) -> None:
+    chat_id = int(data.get(_PROMPT_CHAT_ID, 0))
+    message_id = int(data.get(_PROMPT_MESSAGE_ID, 0))
+    if chat_id <= 0 or message_id <= 0:
+        return
+    try:
+        await edit_message_reply_markup_by_id_if_changed(
+            message.bot,
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup=None,
+        )
+    except TelegramAPIError:
+        logger.info("Failed to clear tournament constructor prompt markup", exc_info=True)

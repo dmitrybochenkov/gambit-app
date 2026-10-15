@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
@@ -7,6 +8,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.bot.telegram.handlers.superadmin.tournament_constructor import _apply_value
+from app.bot.telegram.keyboards.superadmin import tournament_constructor as constructor_kb
 from app.common.clock import FixedClock
 from app.db.base import Base
 from app.db.models import (
@@ -35,8 +38,10 @@ from app.domain.tournament_constructor import (
 )
 from app.services.access_policy import AdminAccessDeniedError
 from app.services.tournament_constructor_service import (
+    ConstructorTypeDetailView,
     TournamentConstructorDuplicateTypeError,
     TournamentConstructorDuplicateVariantError,
+    TournamentConstructorNotFoundError,
     TournamentConstructorService,
     TournamentConstructorUnchangedVariantError,
 )
@@ -164,6 +169,291 @@ async def test_copy_rejects_unchanged_duplicate_and_wrong_type(constructor_data)
             source_variant_id=source_id,
             spec=changed,
         )
+
+
+async def test_empty_type_can_copy_exact_external_variant_as_first(constructor_data) -> None:
+    service, factory, source_type_id, source_id = constructor_data
+    target = await service.create_type(1, name="New", description=None, calendar_prefix="N")
+
+    sources = await service.list_copy_source_type_page(1, target_type_id=target.id, page=0)
+    variants = await service.list_copy_source_variants(
+        1, target_type_id=target.id, source_type_id=source_type_id
+    )
+    created = await service.create_initial_variant_from_copy(
+        1,
+        tournament_type_id=target.id,
+        source_variant_id=source_id,
+        spec=_spec(),
+    )
+
+    assert [item.id for item in sources.items] == [source_type_id]
+    assert [item.id for item in variants] == [source_id]
+    assert created.code == "N1"
+    assert created.spec == _spec()
+    async with factory() as session:
+        source_spec = await TournamentVariantRepository(session).get_spec(source_id)
+        created_spec = await TournamentVariantRepository(session).get_spec(created.id)
+    assert source_spec == created_spec == _spec()
+    assert created.id != source_id
+    planning = TournamentPlanningService(
+        factory,
+        clock=FixedClock(datetime(2026, 8, 1, 12, tzinfo=ZoneInfo("Europe/Moscow"))),
+    )
+    assert created.id in {
+        option.variant_id for option in await planning.list_calendar_tournament_type_options(1)
+    }
+    tournament = await planning.create_calendar_tournament(
+        1,
+        tournament_date=date(2026, 8, 12),
+        variant_id=created.id,
+    )
+    assert tournament.variant_id == created.id
+    assert tournament.tournament_type_id is None
+    async with factory() as session:
+        persisted = await session.get(Tournament, tournament.id)
+        assert persisted is not None
+        assert persisted.variant_id == created.id
+        assert persisted.tournament_type_id is None
+        assert persisted.season_id == 1
+        assert persisted.scoring_config_id == 1
+        details = await build_tournament_schedule_details(session, persisted)
+    assert details.economy is not None
+    assert (details.economy.entry_fee, details.economy.entry_stack) == (600, 20_000)
+    assert details.rules is not None
+    assert details.rules.points_multiplier == Decimal("1.5")
+
+
+async def test_empty_type_can_save_edited_external_snapshot(constructor_data) -> None:
+    service, factory, _, source_id = constructor_data
+    target = await service.create_type(1, name="Edited", description=None, calendar_prefix="E")
+    source_spec = _spec()
+    changed = _apply_value(source_spec, "reward", 1, "50000 14", False)
+
+    created = await service.create_initial_variant_from_copy(
+        1,
+        tournament_type_id=target.id,
+        source_variant_id=source_id,
+        spec=changed,
+    )
+
+    assert created.code == "E1"
+    assert created.spec.reward_rules == (VariantRewardRuleSpec(1, 50_000, 14),)
+    assert created.spec.operations == source_spec.operations
+    assert created.spec.prize_rules == source_spec.prize_rules
+    async with factory() as session:
+        repository = TournamentVariantRepository(session)
+        assert await repository.get_spec(source_id) == source_spec
+        assert await repository.get_spec(created.id) == changed
+
+
+async def test_initial_copy_rejects_nonempty_target_and_repeat(constructor_data) -> None:
+    service, factory, source_type_id, source_id = constructor_data
+    target = await service.create_type(1, name="New", description=None, calendar_prefix="N")
+    await service.create_initial_variant_from_copy(
+        1, tournament_type_id=target.id, source_variant_id=source_id, spec=_spec()
+    )
+    with pytest.raises(TournamentConstructorNotFoundError):
+        await service.create_initial_variant_from_copy(
+            1, tournament_type_id=target.id, source_variant_id=source_id, spec=_spec()
+        )
+    with pytest.raises(TournamentConstructorNotFoundError):
+        await service.create_initial_variant_from_copy(
+            1,
+            tournament_type_id=source_type_id,
+            source_variant_id=source_id,
+            spec=replace(_spec(), supports_bonus_points=False),
+        )
+    async with factory() as session:
+        count = await session.scalar(
+            select(func.count(TournamentVariant.id)).where(
+                TournamentVariant.tournament_type_id == target.id
+            )
+        )
+    assert count == 1
+
+
+async def test_initial_copy_rejects_archived_and_legacy_sources(constructor_data) -> None:
+    service, factory, source_type_id, source_id = constructor_data
+    target = await service.create_type(1, name="Target", description=None, calendar_prefix="T")
+    async with factory() as session:
+        source = await session.get(TournamentVariant, source_id)
+        assert source is not None
+        source.is_archived = True
+        await session.commit()
+
+    assert not (
+        await service.list_copy_source_variants(
+            1, target_type_id=target.id, source_type_id=source_type_id
+        )
+    )
+    with pytest.raises(TournamentConstructorNotFoundError):
+        await service.create_initial_variant_from_copy(
+            1, tournament_type_id=target.id, source_variant_id=source_id, spec=_spec()
+        )
+
+    async with factory() as session:
+        source = await session.get(TournamentVariant, source_id)
+        assert source is not None
+        source.is_archived = False
+        repository = TournamentVariantRepository(session)
+        legacy_type = await repository.create_type(TournamentTypeSpec("Legacy", None, "L"))
+        legacy_spec = TournamentVariantSpec(is_legacy_unknown=True)
+        legacy = await repository.create_variant(
+            tournament_type_id=legacy_type.id,
+            variant_number=1,
+            spec=legacy_spec,
+            fingerprint=tournament_variant_fingerprint(legacy_spec),
+        )
+        await session.commit()
+    with pytest.raises(TournamentConstructorNotFoundError):
+        await service.create_initial_variant_from_copy(
+            1, tournament_type_id=target.id, source_variant_id=legacy.id, spec=_spec()
+        )
+
+    async with factory() as session:
+        source = await session.get(TournamentVariant, source_id)
+        source_type = await session.get(ConstructorTournamentType, source_type_id)
+        assert source is not None and source_type is not None
+        source.is_legacy_unknown = False
+        source_type.is_archived = True
+        await session.commit()
+    with pytest.raises(TournamentConstructorNotFoundError):
+        await service.create_initial_variant_from_copy(
+            1, tournament_type_id=target.id, source_variant_id=source_id, spec=_spec()
+        )
+
+
+async def test_concurrent_initial_copy_creates_only_one_variant(constructor_data) -> None:
+    service, factory, _, source_id = constructor_data
+    target = await service.create_type(1, name="New", description=None, calendar_prefix="N")
+
+    results = await asyncio.gather(
+        *(
+            service.create_initial_variant_from_copy(
+                1, tournament_type_id=target.id, source_variant_id=source_id, spec=_spec()
+            )
+            for _ in range(2)
+        ),
+        return_exceptions=True,
+    )
+
+    assert sum(not isinstance(result, Exception) for result in results) == 1
+    async with factory() as session:
+        count = await session.scalar(
+            select(func.count(TournamentVariant.id)).where(
+                TournamentVariant.tournament_type_id == target.id
+            )
+        )
+    assert count == 1
+
+
+async def test_type_pages_are_sorted_clamped_and_bounded(constructor_data) -> None:
+    service, _, _, _ = constructor_data
+    for index in range(8):
+        await service.create_type(
+            1, name=f"Type {index}", description=None, calendar_prefix=f"T{index}"
+        )
+
+    first = await service.list_type_page(1, page=0)
+    second = await service.list_type_page(1, page=1)
+    clamped = await service.list_type_page(1, page=99)
+
+    assert len(first.items) == 8
+    assert len(second.items) == 1
+    assert second == clamped
+    assert [item.name for item in first.items + second.items] == [
+        "Bounty",
+        *(f"Type {index}" for index in range(8)),
+    ]
+
+
+async def test_copy_source_type_pages_use_same_page_size(constructor_data) -> None:
+    service, factory, _, _ = constructor_data
+    target = await service.create_type(1, name="Target", description=None, calendar_prefix="T")
+    async with factory() as session:
+        repository = TournamentVariantRepository(session)
+        for index in range(8):
+            tournament_type = await repository.create_type(
+                TournamentTypeSpec(f"Source {index}", None, f"S{index}")
+            )
+            await repository.create_variant(
+                tournament_type_id=tournament_type.id,
+                variant_number=1,
+                spec=replace(_spec(), common_prize_multiplier=Decimal(index + 2)),
+                fingerprint=tournament_variant_fingerprint(
+                    replace(_spec(), common_prize_multiplier=Decimal(index + 2))
+                ),
+            )
+        await session.commit()
+
+    first = await service.list_copy_source_type_page(1, target_type_id=target.id, page=0)
+    second = await service.list_copy_source_type_page(1, target_type_id=target.id, page=1)
+
+    assert first.total_pages == second.total_pages == 2
+    assert len(first.items) == 8
+    assert len(second.items) == 1
+
+
+@pytest.mark.parametrize("type_count", [0, 1, 8, 9, 16, 17])
+async def test_type_pagination_boundaries(tmp_path, type_count: int) -> None:
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / f'constructor-pages-{type_count}.db'}"
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            session.add(
+                User(
+                    id=1,
+                    telegram_id=101,
+                    display_name="Superadmin",
+                    display_name_normalized="superadmin",
+                    role=UserRole.SUPERADMIN,
+                    status=UserStatus.ACTIVE,
+                )
+            )
+            repository = TournamentVariantRepository(session)
+            for index in reversed(range(type_count)):
+                await repository.create_type(
+                    TournamentTypeSpec(f"Family {index:02d}", None, f"F{index}")
+                )
+            await session.commit()
+
+        service = TournamentConstructorService(factory)
+        expected_pages = max(1, (type_count + 7) // 8)
+        pages = [await service.list_type_page(1, page=page) for page in range(expected_pages)]
+        flattened = [item for page in pages for item in page.items]
+
+        assert all(page.total_pages == expected_pages for page in pages)
+        assert [item.name for item in flattened] == [
+            f"Family {index:02d}" for index in range(type_count)
+        ]
+        assert len({item.id for item in flattened}) == type_count
+        assert (await service.list_type_page(1, page=-5)).page == 0
+        assert (await service.list_type_page(1, page=999)).page == expected_pages - 1
+
+        for page in pages:
+            labels = [
+                button.text
+                for row in constructor_kb.type_list_keyboard(page).inline_keyboard
+                for button in row
+            ]
+            assert ("◀️" in labels) is (page.page > 0)
+            assert ("▶️" in labels) is (page.page + 1 < expected_pages)
+            assert f"Страница {page.page + 1}/{expected_pages}" in labels
+
+        if flattened:
+            detail = ConstructorTypeDetailView(pages[-1].items[-1], ())
+            back = constructor_kb.type_detail_keyboard(
+                detail, page=expected_pages - 1
+            ).inline_keyboard[-1][0]
+            callback = constructor_kb.ConstructorCallback.unpack(back.callback_data)
+            assert callback.action is constructor_kb.ConstructorAction.TYPE_PAGE
+            assert callback.page == expected_pages - 1
+    finally:
+        await engine.dispose()
 
 
 async def test_type_validation_uniqueness_and_authorization(constructor_data) -> None:

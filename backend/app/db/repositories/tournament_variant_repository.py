@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -60,6 +60,67 @@ class TournamentVariantRepository:
             )
         )
         return list(rows)
+
+    async def count_types(self) -> int:
+        return int(await self.session.scalar(select(func.count(ConstructorTournamentType.id))) or 0)
+
+    async def list_types_page(self, *, offset: int, limit: int) -> list[ConstructorTournamentType]:
+        rows = await self.session.scalars(
+            select(ConstructorTournamentType)
+            .order_by(
+                func.lower(ConstructorTournamentType.name),
+                ConstructorTournamentType.id,
+            )
+            .offset(offset)
+            .limit(limit)
+        )
+        return list(rows)
+
+    async def count_copy_source_types(self, *, exclude_type_id: int) -> int:
+        selectable_variant = exists().where(
+            TournamentVariant.tournament_type_id == ConstructorTournamentType.id,
+            TournamentVariant.is_archived.is_(False),
+            TournamentVariant.is_legacy_unknown.is_(False),
+        )
+        query = select(func.count(ConstructorTournamentType.id)).where(
+            ConstructorTournamentType.id != exclude_type_id,
+            ConstructorTournamentType.is_archived.is_(False),
+            selectable_variant,
+        )
+        return int(await self.session.scalar(query) or 0)
+
+    async def list_copy_source_types_page(
+        self, *, exclude_type_id: int, offset: int, limit: int
+    ) -> list[ConstructorTournamentType]:
+        selectable_variant = exists().where(
+            TournamentVariant.tournament_type_id == ConstructorTournamentType.id,
+            TournamentVariant.is_archived.is_(False),
+            TournamentVariant.is_legacy_unknown.is_(False),
+        )
+        rows = await self.session.scalars(
+            select(ConstructorTournamentType)
+            .where(
+                ConstructorTournamentType.id != exclude_type_id,
+                ConstructorTournamentType.is_archived.is_(False),
+                selectable_variant,
+            )
+            .order_by(
+                func.lower(ConstructorTournamentType.name),
+                ConstructorTournamentType.id,
+            )
+            .offset(offset)
+            .limit(limit)
+        )
+        return list(rows)
+
+    async def list_copyable_records_for_type(
+        self, tournament_type_id: int
+    ) -> list[TournamentVariantRecord]:
+        return [
+            record
+            for record in await self.list_records_for_type(tournament_type_id)
+            if not record.variant.is_archived and not record.variant.is_legacy_unknown
+        ]
 
     async def get_type(self, tournament_type_id: int) -> ConstructorTournamentType | None:
         return await self.session.get(ConstructorTournamentType, tournament_type_id)

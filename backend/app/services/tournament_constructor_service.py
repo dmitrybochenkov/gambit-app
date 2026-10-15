@@ -56,6 +56,16 @@ class ConstructorTypeDetailView:
     variants: tuple[ConstructorVariantView, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ConstructorTypePageView:
+    items: tuple[ConstructorTypeView, ...]
+    page: int
+    total_pages: int
+
+
+CONSTRUCTOR_TYPES_PAGE_SIZE = 8
+
+
 class TournamentConstructorService:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
@@ -65,6 +75,75 @@ class TournamentConstructorService:
             await access_policy.require_superadmin(session, actor_user_id)
             rows = await TournamentVariantRepository(session).list_types()
             return tuple(_type_view(row) for row in rows)
+
+    async def list_type_page(
+        self, actor_user_id: int, *, page: int, page_size: int = CONSTRUCTOR_TYPES_PAGE_SIZE
+    ) -> ConstructorTypePageView:
+        async with self._session_factory() as session:
+            await access_policy.require_superadmin(session, actor_user_id)
+            repository = TournamentVariantRepository(session)
+            return await _type_page(repository, page=page, page_size=page_size)
+
+    async def list_copy_source_type_page(
+        self,
+        actor_user_id: int,
+        *,
+        target_type_id: int,
+        page: int,
+        page_size: int = CONSTRUCTOR_TYPES_PAGE_SIZE,
+    ) -> ConstructorTypePageView:
+        async with self._session_factory() as session:
+            await access_policy.require_superadmin(session, actor_user_id)
+            repository = TournamentVariantRepository(session)
+            target = await repository.get_type(target_type_id)
+            if target is None or target.is_archived:
+                raise TournamentConstructorNotFoundError
+            if await repository.list_records_for_type(target_type_id):
+                raise TournamentConstructorNotFoundError
+            total = await repository.count_copy_source_types(exclude_type_id=target_type_id)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            current_page = min(max(page, 0), total_pages - 1)
+            rows = await repository.list_copy_source_types_page(
+                exclude_type_id=target_type_id,
+                offset=current_page * page_size,
+                limit=page_size,
+            )
+            return ConstructorTypePageView(
+                tuple(_type_view(row) for row in rows), current_page, total_pages
+            )
+
+    async def list_copy_source_variants(
+        self, actor_user_id: int, *, target_type_id: int, source_type_id: int
+    ) -> tuple[ConstructorVariantView, ...]:
+        async with self._session_factory() as session:
+            await access_policy.require_superadmin(session, actor_user_id)
+            repository = TournamentVariantRepository(session)
+            target = await repository.get_type(target_type_id)
+            source_type = await repository.get_type(source_type_id)
+            if (
+                target is None
+                or target.is_archived
+                or source_type is None
+                or source_type.is_archived
+                or source_type_id == target_type_id
+                or await repository.list_records_for_type(target_type_id)
+            ):
+                raise TournamentConstructorNotFoundError
+            records = await repository.list_copyable_records_for_type(source_type_id)
+            variants: list[ConstructorVariantView] = []
+            for record in records:
+                spec = await repository.get_spec(record.variant.id)
+                if spec is None:
+                    raise TournamentConstructorNotFoundError
+                variants.append(
+                    ConstructorVariantView(
+                        record.variant.id,
+                        record.variant.variant_number,
+                        f"{source_type.calendar_prefix}{record.variant.variant_number}",
+                        spec,
+                    )
+                )
+            return tuple(variants)
 
     async def get_type_detail(
         self, actor_user_id: int, tournament_type_id: int
@@ -204,6 +283,55 @@ class TournamentConstructorService:
                 await session.rollback()
                 raise
 
+    async def create_initial_variant_from_copy(
+        self,
+        actor_user_id: int,
+        *,
+        tournament_type_id: int,
+        source_variant_id: int,
+        spec: TournamentVariantSpec,
+    ) -> ConstructorVariantView:
+        validate_tournament_variant(spec)
+        fingerprint = tournament_variant_fingerprint(spec)
+        async with self._session_factory() as session:
+            try:
+                await access_policy.require_superadmin(session, actor_user_id)
+                repository = TournamentVariantRepository(session)
+                target = await repository.get_type(tournament_type_id)
+                source = await repository.get_record(source_variant_id)
+                source_spec = await repository.get_spec(source_variant_id)
+                if (
+                    target is None
+                    or target.is_archived
+                    or source is None
+                    or source_spec is None
+                    or source.variant.tournament_type_id == tournament_type_id
+                    or source.variant.is_archived
+                    or source_spec.is_legacy_unknown
+                    or source.tournament_type.is_archived
+                    or await repository.list_records_for_type(tournament_type_id)
+                ):
+                    raise TournamentConstructorNotFoundError
+                row = await repository.create_variant(
+                    tournament_type_id=tournament_type_id,
+                    variant_number=1,
+                    spec=spec,
+                    fingerprint=fingerprint,
+                )
+                await session.commit()
+                return ConstructorVariantView(
+                    id=row.id,
+                    number=1,
+                    code=f"{target.calendar_prefix}1",
+                    spec=spec,
+                )
+            except IntegrityError as exc:
+                await session.rollback()
+                raise TournamentConstructorDuplicateVariantError from exc
+            except Exception:
+                await session.rollback()
+                raise
+
 
 def _normalized_type_spec(
     name: str, description: str | None, calendar_prefix: str
@@ -216,6 +344,21 @@ def _normalized_type_spec(
 
         raise TournamentVariantValidationError("Tournament type value is too long.")
     return TournamentTypeSpec(clean_name, clean_description, clean_prefix)
+
+
+async def _type_page(
+    repository: TournamentVariantRepository, *, page: int, page_size: int
+) -> ConstructorTypePageView:
+    total = await repository.count_types()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    current_page = min(max(page, 0), total_pages - 1)
+    rows = await repository.list_types_page(
+        offset=current_page * page_size,
+        limit=page_size,
+    )
+    return ConstructorTypePageView(
+        tuple(_type_view(row) for row in rows), current_page, total_pages
+    )
 
 
 def _type_view(row) -> ConstructorTypeView:

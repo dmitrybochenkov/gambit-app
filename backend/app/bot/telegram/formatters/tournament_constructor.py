@@ -28,6 +28,16 @@ def type_list() -> str:
     return "⚙️ <b>Конструктор турниров</b>\n\nВыберите тип турнира:"
 
 
+def source_type_list(*, has_items: bool) -> str:
+    if not has_items:
+        return "Нет доступных вариантов для копирования."
+    return "📋 <b>Выберите тип исходного варианта:</b>"
+
+
+def source_variant_list(type_name: str) -> str:
+    return f"📋 <b>{escape(type_name)}</b>\n\nВыберите исходный вариант:"
+
+
 def type_detail(view: _TypeDetailView) -> str:
     item = view.tournament_type
     variants = view.variants

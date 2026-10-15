@@ -121,6 +121,11 @@ result-entry, and repair-flow drafts; handlers must handle stale FSM or callback
 state safely. Calendar autofill does not keep a mutable FSM draft: confirmation
 rebuilds the plan from authoritative templates and calendar state.
 
+When a multi-step Telegram flow advances, its previous inline keyboard must be
+deactivated. A callback from an earlier step must not mutate the current FSM
+state. Failure to clean up presentation through the Telegram API is best effort
+and must not break the business transaction or discard accepted input.
+
 `admin_prompts` is removed from runtime schema. Do not reintroduce prompt tables
 for new planning flows without a separate architecture decision.
 
