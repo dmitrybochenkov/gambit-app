@@ -1,412 +1,181 @@
 # Development Contract
 
-This document is the working contract for Codex and human contributors. It
-describes current runtime architecture, not an aspirational rewrite plan.
+This is the working contract for human contributors and coding agents. It
+describes current behavior and enforceable boundaries, not a feature plan.
 
-## Layer Contract
+## Source Of Truth
 
-Runtime code follows this direction:
+Use the current code, tests, ORM models, Alembic chain, and production runbooks
+as authoritative. Historical reports and task descriptions are evidence only.
+Do not describe planned behavior as implemented.
 
-```text
-Telegram handler -> DTO -> Service -> Repository -> ORM / SQLite
-HTTP API dependency/router -> DTO -> Service -> Repository -> ORM / SQLite
-```
+## Layer Boundaries
 
-Handlers:
-
-- read Telegram updates and FSM data;
-- call service use-cases;
-- map expected service/domain errors to Telegram messages;
-- format DTOs with concrete formatter/text/keyboard modules;
-- do not query SQLAlchemy, create ORM objects, or decide domain policy.
-
-HTTP API routes and dependencies:
-
-- verify transport credentials at the HTTP boundary;
-- call application services to resolve users and execute use-cases;
-- return API schemas rather than ORM models;
-- do not import repositories or ORM models directly;
-- do not pass frontend-provided identity or role into domain decisions.
-
-Services:
-
-- own public use-cases and transaction boundaries;
-- open one `AsyncSession` per public use-case;
-- call `AccessPolicy` for administrative authorization inside the same session;
-- compose repositories and other narrow services when needed;
-- commit, flush, and rollback mutations;
-- return immutable DTOs, not ORM models.
-
-Repositories:
-
-- receive an existing `AsyncSession`;
-- own SQLAlchemy query and persistence details;
-- do not open sessions;
-- do not commit;
-- do not call services;
-- do not encode business policy beyond persistence-specific filtering.
-
-ORM models:
-
-- represent persisted schema only;
-- do not send Telegram messages;
-- do not contain presentation logic.
-
-## Service Composition
-
-Service-to-service composition is allowed only when it preserves one public
-transaction boundary. A public mutation use-case may pass its active
-`AsyncSession` into a narrow domain service method that is explicitly designed
-for that use-case.
-
-Current example: `ResultService` delegates prize-stack-bonus issuance and
-correction reconciliation to `PlayerRewardService`, while the result close or
-CLOSED-correction use-case still owns the overall transaction and commit.
-
-Avoid direct calls into private methods of another service. If a rule is shared,
-promote it into a public narrow use-case, a domain helper, or a repository
-contract.
-
-## Transactions
-
-One public mutation use-case should produce one coherent database mutation.
-Side effects such as Telegram notifications run only after the data needed for
-that side effect has been persisted according to the current use-case contract.
-Best-effort notification failures must not undo successful business mutations
-unless the task explicitly changes that contract.
-
-Repositories never complete transactions with `commit()` or `rollback()`.
-The application service that owns the use-case also owns transaction completion.
-Transport actor identities must be resolved to internal `User.id` before calling
-application services; actor authorization parameters are never Telegram IDs.
-
-Registration review approve/reject commands atomically claim a pending request
-inside the service-owned transaction, so concurrent decisions have exactly one
-winner and losing commands receive the controlled already-reviewed error. A
-successful command returns a transport-neutral canonical outcome. Shared
-application orchestration delivers applicant and other-superadmin Telegram
-notifications only after commit; delivery is best effort and has no durable
-outbox or retry guarantee.
-
-## Authorization
-
-Canonical authorization uses internal `users.id`: the neutral
-`AccessPolicy.require_active_user()`, `require_admin()`, and
-`require_superadmin()` methods accept `actor_user_id`. All transport-neutral
-application actor contracts use internal IDs; Telegram IDs remain valid only
-for authentication, delivery, onboarding, linking, and identity mapping.
-Telegram handlers may hide buttons for UX, but the service check is
-authoritative.
-
-HTTP routes pass
-`AuthenticatedActor.user_id`; Telegram handlers resolve raw `from_user.id`
-through narrow transport helpers before invoking shared services. Do not add
-actor IDs to HTTP payloads or pass raw Telegram IDs directly into migrated
-methods.
-
-## Clock And Tournament Day
-
-Domain decisions use injected `Clock` and `resolve_tournament_day()`. Do not use
-`date.today()` or `datetime.now()` directly for game-day decisions.
-
-The configured tournament day starts at `TOURNAMENT_DAY_START_HOUR` in
-`CLUB_TIMEZONE`. Before that hour, game-day flows still treat the previous
-calendar date as the current tournament day.
-
-## FSM And Drafts
-
-Unfinished Telegram planning state lives in aiogram FSM. The database stores
-confirmed business facts only. Bot restarts may lose unfinished season,
-result-entry, and repair-flow drafts; handlers must handle stale FSM or callback
-state safely. Calendar autofill does not keep a mutable FSM draft: confirmation
-rebuilds the plan from authoritative templates and calendar state.
-
-When a multi-step Telegram flow advances, its previous inline keyboard must be
-deactivated. A callback from an earlier step must not mutate the current FSM
-state. Failure to clean up presentation through the Telegram API is best effort
-and must not break the business transaction or discard accepted input.
-
-`admin_prompts` is removed from runtime schema. Do not reintroduce prompt tables
-for new planning flows without a separate architecture decision.
-
-## Telegram Presentation
-
-Presentation code is split by role and scenario:
+Runtime dependencies flow in this direction:
 
 ```text
-backend/app/bot/telegram/
-  handlers/{user,admin,superadmin}/...
-  keyboards/{user,admin,superadmin}/...
-  texts/...
-  formatters/...
+Telegram / HTTP transport -> DTO -> application service -> repository -> ORM / SQLite
 ```
 
-Role package `__init__.py` files assemble routers only. Scenario handlers import
-concrete keyboard, formatter, and text modules. Do not recreate giant flat
-keyboard/formatter/text facades.
+Transports parse input, resolve transport identity, call services, map typed
+errors, and render DTOs. They must not query SQLAlchemy, construct ORM rows, or
+reimplement authorization and business filtering.
 
-All message edits should use the shared safe edit helpers. The Telegram server
-is the authoritative source for whether a message changed; local message
-snapshots may be stale.
+Application services own use cases, authorization, transaction boundaries, and
+cross-repository orchestration. Public methods return DTOs or semantic outcomes,
+not ORM objects. A service must not reach into another service's private state or
+use `AsyncSession` as a general public service-to-service protocol.
 
-## WebApp API
+Repositories receive an existing session, own query/persistence details, and do
+not commit, roll back, call services, or encode transport presentation.
 
-The Telegram WebApp API lives under `/api/v1` and is another transport adapter
-over existing services. The current auth contract is:
+ORM models represent persistence. Pure domain rules and immutable constructor
+contracts must remain independent of Telegram, HTTP, and SQLAlchemy sessions.
 
-```http
-Authorization: tma <raw Telegram WebApp initData>
-```
+## Transactions And Side Effects
 
-The server verifies the initData signature with the Telegram bot token and
-checks `auth_date` freshness before extracting a trusted Telegram user id.
-Frontend-provided `telegram_id`, `user_id`, and role values are never trusted.
+One public mutation use case owns one coherent transaction. The owning service
+opens the session, flushes when generated IDs are required, and commits or rolls
+back. Repositories never complete transactions.
 
-`GET /api/v1/me` is the bootstrap endpoint for future WebApp UI. Player
-tournament endpoints expose current-week schedule and self-registration:
+Notifications and other external effects run only after the required database
+commit. They are currently best effort: delivery failure does not undo a
+successful mutation. There is no durable notification outbox or retry queue.
+Publication is a separate explicit use case and must not be coupled implicitly
+to close, correction, or approval.
 
-- `GET /api/v1/tournaments/week`
-- `GET /api/v1/tournaments/{tournament_id}`
-- `GET /api/v1/me/registrations`
-- `POST /api/v1/tournaments/{tournament_id}/registration`
-- `DELETE /api/v1/tournaments/{tournament_id}/registration`
-- `GET /api/v1/ratings`
-- `GET /api/v1/ratings/knockouts`
-- `GET /api/v1/me/profile`
-- `GET /api/v1/me/history`
-- `GET /api/v1/me/history/{tournament_id}`
-- `GET /api/v1/hall-of-fame`
-- `GET /api/v1/me/rewards`
+## Identity And Authorization
 
-Privileged check-in and participant routes are application-service adapters:
+Application authorization uses internal `users.id` through `AccessPolicy`.
+Transport code resolves Telegram identity before calling shared services.
+Telegram IDs remain valid for authentication, account linking, onboarding, and
+delivery, but are not application actor IDs.
 
-- `GET /api/v1/admin/tournaments/{tournament_id}/check-in`
-- `GET /api/v1/admin/tournaments/{tournament_id}/check-in/players`
-- `GET /api/v1/admin/tournaments/{tournament_id}/check-in/registered`
-- `GET /api/v1/admin/tournaments/{tournament_id}/check-in/users`
-- `GET /api/v1/admin/tournaments/{tournament_id}/check-in/players/{player_id}/decision`
-- `POST /api/v1/admin/tournaments/{tournament_id}/check-ins`
-- `GET /api/v1/admin/tournaments/{tournament_id}/participants/candidates`
-- `POST /api/v1/admin/tournaments/{tournament_id}/participants`
-- `DELETE /api/v1/admin/tournaments/{tournament_id}/participants/{player_id}`
+HTTP trusts only verified Telegram Mini App initData. Never accept a client
+supplied `user_id`, `telegram_id`, or role as authority. Hiding a button is a UX
+choice; every privileged service mutation still performs its own authorization.
 
-Privileged tournament finalization and correction routes are also thin
-application-service adapters:
+Naming:
 
-- `GET /api/v1/admin/tournaments/{tournament_id}/close-readiness`
-- `POST /api/v1/admin/tournaments/{tournament_id}/close-preview`
-- `POST /api/v1/admin/tournaments/{tournament_id}/close`
-- `GET /api/v1/admin/tournaments/{tournament_id}/correction`
-- `POST /api/v1/admin/tournaments/{tournament_id}/correction-preview`
-- `POST /api/v1/admin/tournaments/{tournament_id}/correction`
-
-SUPERADMIN registration-review routes expose the same application boundary as
-Telegram:
-
-- `GET /api/v1/admin/registrations/pending`
-- `GET /api/v1/admin/registrations/{request_id}`
-- `POST /api/v1/admin/registrations/{request_id}/candidate`
-- `POST /api/v1/admin/registrations/{request_id}/approve`
-- `POST /api/v1/admin/registrations/{request_id}/reject`
-
-Candidate selection is validation-only and is revalidated during approval.
-Approve/reject mutations use `RegistrationReviewUseCases`, so their Telegram
-notifications run after commit with the same best-effort semantics as Telegram
-initiated reviews. Stale/already-reviewed decisions map to HTTP conflict. This
-surface does not provide general user, administrator, or role management.
-
-`result_rules` owns stateless result validation, point calculations, capability
-decisions, and result-view helpers. `ResultService` owns ACTIVE result editing,
-close readiness, scoring-configuration resolution, status transition, reward
-issuance, and commit. `ClosedTournamentCorrectionService` owns canonical
-snapshots, fail-closed draft validation, stale detection, rescoring, reward
-reconciliation, and commit. Correction clients may submit proposed persisted
-fields, but never calculated points or reward outcomes. Both use-cases enforce
-SUPERADMIN authorization inside the service. Telegram notifications happen
-after a successful commit and remain best-effort transport effects; publication
-is a separate explicit use-case.
-
-Privileged tournament-planning routes live under `/api/v1/admin/planning` and
-delegate all calendar rules and persistence to `TournamentPlanningService`.
-The surface provides month/week reads, type options/details, create preview and
-apply, week autofill preview and apply, week approval preview and apply, future
-type-change preview and apply, and future deletion preview and apply. HTTP does
-not infer editability, assign seasons/scoring configs, open registration, or
-delete registrations directly. Cancellation recipients are a semantic
-post-commit outcome; Telegram delivery remains best effort.
-
-Privileged season-management routes live under `/api/v1/admin/seasons` and
-delegate the date-derived timeline to `SeasonService`. At most one future
-season may exist. Creating it atomically closes the current season on the prior
-day; deleting it atomically reopens the previous season and is rejected while
-tournaments reference the future season. The service derives the scoring
-configuration and revalidates authoritative state on apply. No generic season
-CRUD, client-selected lifecycle state, explicit finish command, or achievement
-side effect belongs in this boundary.
-
-The existing-player check-in mutation keeps gender completion, optional reward
-redemption, and result creation in one service-owned transaction. A failed
-reward/check-in must not persist a partial gender change. New walk-in user and
-result creation are likewise atomic. HTTP and Telegram must call this shared
-boundary; neither transport may own a session or reproduce reward, source, or
-duplicate policy.
-
-These endpoints resolve the current active user through `UserAccessService` and
-delegate registration rules to `TournamentService`. The HTTP layer must not
-duplicate current-week, `registration_open`, duplicate-registration, or
-ownership policy. Frontend input never selects another user; the actor always
-comes from verified initData.
-
-Read-heavy player endpoints must keep transport-specific presentation out of
-the API contract. Return semantic achievement fields, persisted point values,
-and reward lifecycle fields; do not return Telegram emoji strings as the only
-source of meaning. WebApp media URLs require a separate media endpoint or proxy;
-Telegram `file_id` values are not exposed as browser URLs.
-
-## Naming Rules
-
-- `telegram_id`: external Telegram user identity.
-- `user_id`: internal `users.id` in account/access/audit contexts.
+- `telegram_id`: external Telegram identity;
+- `user_id`: internal `users.id` in identity/access contexts;
 - `player_id`: internal `users.id` in gameplay contexts.
-- `Player` is not a runtime ORM entity.
-- Physical FK columns named `player_id` may still point to `users.id` in
-  gameplay tables. Do not rename them casually.
-- Internal `big_*` names remain the storage/domain contract. User-facing text
-  uses "Босс КО" or compact table labels where appropriate.
+
+## Time
+
+Inject `Clock` and use `resolve_tournament_day()` for game-day decisions. Do not
+use `date.today()` or `datetime.now()` directly in domain behavior. The business
+day begins at `TOURNAMENT_DAY_START_HOUR` in `CLUB_TIMEZONE`.
+
+## Telegram And FSM
+
+Unconfirmed multi-step input belongs in aiogram FSM; the database stores only
+confirmed facts. FSM drafts are intentionally ephemeral across bot restarts.
+Stale callbacks and missing draft state must fail through controlled paths and
+must not mutate state.
+
+Deactivate superseded inline keyboards when a flow advances. Telegram cleanup
+is best effort and must not invalidate an accepted business transaction.
+Handlers use concrete role/scenario keyboard, formatter, and text modules; do
+not recreate broad flat facades.
+
+## HTTP API
+
+The `/api/v1` API is another adapter over the same application services. It
+returns semantic schemas, not ORM objects or Telegram-only presentation. API
+errors owned by the application use the top-level shape:
+
+```json
+{"error": {"code": "conflict", "message": "..."}}
+```
+
+Stable application codes include `unauthorized`, `forbidden`, `not_found`,
+`validation_error`, and `conflict`. Telegram `file_id` values are not browser
+media URLs; browser media is exposed through the dedicated read-only adapter.
+
+## Tournament Constructor
+
+`ConstructorTournamentType` owns mutable family metadata. `TournamentVariant`
+owns an immutable rule snapshot: economy operations, scoring capabilities,
+prize rules, and reward rules. Fingerprints prevent equivalent duplicates
+within a family. Editing means creating a new variant, never rewriting a variant
+used by historical tournaments.
+
+Runtime planning, scoring, close, correction, and reward evaluation use the
+bound variant. `legacy_unknown` remains readable but has no fabricated rules and
+cannot be recalculated or manually planned. Legacy type/rule tables remain only
+as a migration compatibility boundary until the documented cleanup criteria are
+met.
+
+## Results And Correction
+
+`TournamentResult` is both the check-in/participation record and the final result
+record. One player has at most one result per tournament. Registrations are
+separate attendance intent and are not deleted by check-in.
+
+Normal close validates all checked-in participants, calculates points from the
+bound variant, closes atomically, and issues configured rewards in the same
+transaction. Absent registered players receive no result, points, statistics,
+or rewards.
+
+CLOSED correction is staged: create canonical draft, edit proposed persisted
+fields, preview the complete delta, then apply atomically with stale-state
+validation. Reward reconciliation is part of apply; player notifications happen
+after commit. Unsupported or legacy-unknown recalculation fails closed.
 
 ## Current Domain Guardrails
 
-- `User.display_name_normalized` is not unique in the database.
-- Public self-registration still blocks accidental duplicate normalized names.
 - `Tournament.date` is unique.
-- `Tournament.status` is only `active` or `closed`.
-- Cancelled tournaments are deleted rather than status-tracked.
-- `TournamentResult` is both check-in row and final result row.
-- One player can have one result per tournament.
-- Database allows tied places for historical data; live result service prevents
-  duplicate assigned places in ordinary editing.
-- `tournament_fund` may be `NULL`; live close requires a valid fund, imported
-  legacy CLOSED tournaments may keep it null.
-- Mystery Bounty supports ordinary KO and does not support Boss KO.
-- Prize-stack rewards are issued from places 1-3 by `PlayerRewardService`.
+- Tournament status is `active` or `closed`; cancellation deletes eligible
+  future tournaments instead of adding a status.
+- `tournament_fund` may be null for imported historical tournaments; live close
+  requires the configured valid fund semantics.
+- Live result editing rejects duplicate assigned positive places even though
+  historical persistence can contain ties.
+- Poker combinations are independent occurrences identified by row ID; repeated
+  identical type and rank are valid.
+- Prize-stack rewards come from immutable variant reward rules and retain their
+  issued/used/cancelled history.
+- Hall of Fame occurrences are canonical achievement history. Repeated kinds
+  remain separate where allowed and are addressed by occurrence ID.
 
-## Validation Tiers
+## Database And Migrations
 
-Choose the smallest validation tier that matches the task.
+Never edit an applied Alembic migration. Add a new revision, preserve one linear
+head, and make data migrations deterministic and fail closed. Do not infer
+historical identity from mutable labels, dates, or SQLite-assigned numeric IDs.
 
-Tier A, read-only audit:
+SQLite schema changes that recreate tables must preserve IDs, FKs, checks,
+indexes, and data. Validate schema work on both a fresh database and a copy at
+the previous production revision. Never run migration experiments against the
+development or production database.
 
-```bash
-rg ...
-git diff --stat
-git status --short
-```
+## Git And Scope
 
-Tier B, presentation-only change:
+Work may start from a dirty tree. Do not revert or reformat unrelated user work.
+Keep changes inside the requested ownership boundary and avoid opportunistic
+refactors. Do not commit, push, deploy, alter production, or send real Telegram
+messages unless explicitly authorized.
 
-```bash
-cd backend
-uv run ruff check .
-uv run ruff format . --check
-uv run pyright app
-uv run pytest <targeted tests> -q
-git diff --check
-```
+Do not commit databases, WAL/SHM files, backups, `.env`, secrets, generated
+reports, or temporary validation artifacts.
 
-Tier C, service/domain change:
+## Validation
 
-```bash
-cd backend
-uv run ruff check .
-uv run ruff format . --check
-uv run pyright app
-uv run pytest -q
-uv run python -m compileall app
-git diff --check
-```
+Use targeted checks while developing, then run the tier required by the change.
+The canonical tiers and commands live in [testing.md](testing.md). Migration
+changes additionally require fresh and production-like SQLite validation.
 
-Tier D, schema/migration change:
+## Accepted Technical Debt
 
-```bash
-cd backend
-uv run ruff check .
-uv run ruff format . --check
-uv run pyright app
-uv run pytest -q
-uv run alembic upgrade head
-uv run alembic current
-uv run alembic check
-git diff --check
-```
+- Legacy tournament type/rule tables and compatibility FKs remain until runtime
+  coverage and production data permit their removal.
+- `TournamentPlanningService`, `ResultService`, and
+  `ClosedTournamentCorrectionService` remain large orchestration boundaries;
+  decomposition requires a separate behavior-preserving task.
+- FSM drafts are not durable across bot restarts.
+- Notifications have no durable outbox/retry mechanism.
+- Some tournament copy is still presentation-specific; capability decisions
+  must remain variant/service-driven.
 
-Add fresh/prod-like SQLite upgrade checks when a migration can behave
-differently on existing data.
-
-Tier E, release validation:
-
-- full automated validation from Tier D;
-- manual smoke checklist from `docs/manual-testing.md`;
-- production backup and rollback plan when deployment touches data.
-
-Do not run broad validation after every small edit. During implementation use
-targeted tests, then run the agreed final tier once.
-
-## Known Tech Debt
-
-- `TournamentPlanningService` owns calendar reads, weekly planning, type
-  details, approval, edit, and deletion in one large service. The responsibilities
-  are real and tested, but their size deserves a separate responsibility-cluster
-  audit before any decomposition.
-- `ClosedTournamentCorrectionService` owns correction snapshots, validation,
-  point recalculation, reward reconciliation, photos, combinations, and
-  notifications. It now uses repositories for its in-transaction CLOSED-result
-  reads and scoring/capability dependencies rather than private `ResultService`
-  methods.
-- `ResultService` remains responsible for normal result editing and tournament
-  close orchestration. Shared stateless validation, point calculations,
-  capability decisions, and result-view helpers live in `result_rules`, while
-  service-specific DB-backed view assembly remains private.
-- Application-service actor interfaces use internal `actor_user_id` across
-  player, ADMIN, and SUPERADMIN operations. Telegram identity mapping remains a
-  transport concern in `UserAccessService`.
-- `UserRepository` currently contains query and persistence primitives only;
-  the audited tree has no commit-owning compatibility methods. User/admin HTTP
-  commands must continue through `UserRenameService`, `AdminManagementService`,
-  or an explicit use-case boundary rather than acquiring repository workflow
-  methods. Registration review remains a separate service/use-case boundary.
-- Hall of Fame management mutations go through `HallOfFameManagementService`.
-  Singleton awards are replaced in place, repeatable awards remain independent
-  rows, and deletion must use `HallOfFameAchievement.id`; transports must not
-  reproduce those rules or accept canonical achievement metadata from clients.
-- Deployment and migration ordering is operational documentation rather than
-  repository automation. Operators must keep new-schema-dependent application
-  code stopped until `alembic upgrade head` succeeds.
-
-Architecture tests enforce presentation package boundaries and prohibit direct
-SQLAlchemy query APIs in services while allowing transaction lifecycle methods.
-The preferred handler/API -> service -> repository -> ORM direction is also a
-documented convention; it is not exhaustively proven for every dependency by a
-single architecture test.
-- Tournament-specific public copy still exists in presentation formatters for
-  schedule descriptions and some labels. Capability decisions should remain
-  DB/service-driven.
-- FSM state is intentionally ephemeral; there is no durable recovery for
-  unfinished admin flows after bot restart.
-- Historical import scripts encode import policy and reporting. They are
-  operational tools, not runtime services.
-
-## Cleanup Candidates
-
-These are not part of ordinary feature work unless a task explicitly says so:
-
-- further split `ResultService`;
-- further split `superadmin/tournament_close.py`;
-- make CLOSED correction fully staged before persistence;
-- normalize remaining tournament-specific presentation copy;
-- add durable admin draft persistence if bot-restart recovery becomes required.
-
-## Current vs Future
-
-Document and implement only current behavior. Mark future ideas as future ideas.
-Do not describe target-state work as already implemented, and do not change
-runtime behavior while refreshing documentation.
+Confirmed future work belongs in [roadmap.md](roadmap.md), not in this contract.

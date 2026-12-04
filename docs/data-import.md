@@ -1,17 +1,9 @@
 # Data Import
 
-Historical data comes from Google Sheets / Excel exports.
-
-Runtime import files on the server:
-
-```text
-/opt/apps/gambit/data/import/historical-users.csv
-/opt/apps/gambit/data/import/rating-history.xlsx
-```
+Historical import is an explicit maintenance operation, not a runtime workflow.
+Always use a verified backup and dry-run report before `--apply`.
 
 ## Historical Users
-
-CLI:
 
 ```bash
 python scripts/import_historical_users.py \
@@ -21,19 +13,16 @@ python scripts/import_historical_users.py \
   [--export-report <directory>]
 ```
 
-Default mode is dry-run. Without `--apply`, the database is not changed.
+Without `--apply` the database is unchanged.
 
 Identity rules:
 
-- `users.id` from CSV is the identity.
-- Names are not identities.
-- Duplicate display names are allowed in historical import.
-- Existing users are not updated automatically.
-- Conflicts block apply.
+- the CSV `users.id` value is authoritative;
+- names are not identity and historical duplicate display names are allowed;
+- existing users are not silently overwritten;
+- identity, Telegram-binding, or incompatible row conflicts block apply.
 
 ## Historical Ratings
-
-CLI:
 
 ```bash
 python scripts/import_rating_history.py \
@@ -43,105 +32,66 @@ python scripts/import_rating_history.py \
   [--export-report <directory>]
 ```
 
-Rules:
+The importer does not invent users, seasons, or live format rules. It creates
+CLOSED historical tournaments bound to the special `legacy_unknown` identity
+and variant, with `TournamentResult.source = walk_in_existing`. The legacy
+variant intentionally contains no fabricated economy or scoring specification.
 
-- Does not create users, seasons, or tournament types.
-- Resolves Excel player names through mapping and existing users.
-- Creates historical tournaments as `closed`.
-- Uses tournament type `legacy_unknown`.
-- Imports only rows with resolved users.
-- Creates `TournamentResult.source = walk_in_existing`.
-- One transaction is used for apply.
-- Repeated apply is idempotent.
+Source tournament, knockout, and bonus points are authoritative historical
+values. They are preserved exactly; the importer does not recalculate them.
+Historical fund remains null when the source does not provide it.
 
-## Historical Tournament Fund
+The apply path is one transaction and repeated apply is idempotent for the same
+source. Unknown, ambiguous, or incompatible mappings fail closed.
 
-Historical import does not know the original tournament fund.
+## Gender Import
+
+`scripts/import_user_gender.py` imports known historical gender data without
+making gender a public registration question. Use its dry-run/apply contract and
+review every unresolved identity before apply.
+
+## Duplicate User Maintenance
+
+`scripts/merge_duplicate_users.py` is a controlled identity maintenance tool.
+It must preserve gameplay, reward, registration, and achievement foreign-key
+history. Never select merge identities by display name alone.
+
+## Validation Rules
+
+Import reports distinguish create, unchanged, conflict, invalid, unresolved,
+ambiguous, and blank rows. Reports are deterministic local artifacts and are
+not committed.
+
+At minimum, fail on:
+
+- unresolved or ambiguous identity in strict mode;
+- invalid or duplicate positive place;
+- fractional bonus points;
+- invalid result source;
+- incompatible tournament fund;
+- unknown schema/mapping;
+- FK or identity conflicts.
+
+## Safe Procedure
+
+1. Stop all writers.
+2. Create and verify a SQLite `.backup` as described in
+   [deployment.md](deployment.md).
+3. Copy source files to a controlled import directory.
+4. Run dry-run with exported reports.
+5. Compare counts and conflicts with the approved source.
+6. Run `--apply` once.
+7. Run the same command in dry-run again and confirm it is unchanged.
+8. Check `PRAGMA foreign_key_check` and `PRAGMA integrity_check`.
+9. Start the service and inspect health and logs.
+
+Typical production paths are:
 
 ```text
-tournament_fund = NULL
+/opt/apps/gambit/data/import/historical-users.csv
+/opt/apps/gambit/data/import/rating-history.xlsx
+/opt/apps/gambit/data/gambit.db
 ```
 
-The source columns `Количество очков за турнир`, `Количество очков за КО`,
-and `Доп.очки` are already authoritative historical rating points. Import must
-preserve those values exactly and must not reconstruct, round, or fake
-`tournament_fund` from them.
-
-Live tournament close still requires a positive integer `tournament_fund`
-divisible by `10`; nullable fund is allowed only for legacy/imported closed
-tournaments.
-
-## Import Validation
-
-Import fails fast on:
-
-- incompatible existing tournament fund;
-- fractional bonus points;
-- invalid place;
-- duplicate place inside a tournament;
-- invalid source;
-- unresolved or ambiguous users in strict mode;
-- identity/FK violations;
-- strict-schema violations.
-
-Import scripts report blank, unresolved, ambiguous, create, unchanged, conflict,
-and invalid rows. Reports are deterministic and are not committed to Git.
-
-## Production Runbook
-
-```bash
-cd /opt/apps/gambit
-
-sudo systemctl stop gambit
-
-mkdir -p /opt/apps/gambit/data/backups /opt/apps/gambit/data/import
-cp /opt/apps/gambit/data/gambit.db \
-  /opt/apps/gambit/data/backups/gambit-before-import-$(date +%Y%m%d-%H%M%S).db
-sha256sum /opt/apps/gambit/data/backups/gambit-before-import-*.db | tail -n 1
-
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/import_historical_users.py \
-  --input /opt/apps/gambit/data/import/historical-users.csv \
-  --db /opt/apps/gambit/data/gambit.db \
-  --export-report /opt/apps/gambit/data/import/users-dry-run
-
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/import_historical_users.py \
-  --input /opt/apps/gambit/data/import/historical-users.csv \
-  --db /opt/apps/gambit/data/gambit.db \
-  --apply
-
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/import_historical_users.py \
-  --input /opt/apps/gambit/data/import/historical-users.csv \
-  --db /opt/apps/gambit/data/gambit.db \
-  --export-report /opt/apps/gambit/data/import/users-after-apply
-
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/import_rating_history.py \
-  /opt/apps/gambit/data/import/rating-history.xlsx \
-  --db /opt/apps/gambit/data/gambit.db \
-  --export-report /opt/apps/gambit/data/import/history-dry-run
-
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/import_rating_history.py \
-  /opt/apps/gambit/data/import/rating-history.xlsx \
-  --db /opt/apps/gambit/data/gambit.db \
-  --apply
-
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/import_rating_history.py \
-  /opt/apps/gambit/data/import/rating-history.xlsx \
-  --db /opt/apps/gambit/data/gambit.db \
-  --export-report /opt/apps/gambit/data/import/history-after-apply
-
-sqlite3 /opt/apps/gambit/data/gambit.db \
-  "PRAGMA foreign_key_check; PRAGMA integrity_check;"
-
-sudo systemctl start gambit
-curl --fail --silent http://127.0.0.1:8100/health
-sudo journalctl -u gambit -n 100 --no-pager -o cat
-```
-
-Compare server dry-run `summary.json` files with local reports before apply.
-Apply only when reports are safe and expected counts match.
+Do not use file copying as the database backup mechanism and never run an import
+against an unverified production path.

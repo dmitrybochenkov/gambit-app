@@ -1,203 +1,66 @@
 # Gambit
 
-Gambit is a Telegram application and async Python backend for managing a private
-poker club.
+Gambit is the production Telegram application and async Python backend for a
+private poker club. It supports the complete tournament workflow: club
+registration, calendar planning, player registration and check-in, results,
+scoring, rewards, publications, ratings, history, and Hall of Fame management.
 
-It supports the operational tournament lifecycle: player registration and
-approval, tournament planning and registration, check-in, results, ratings,
-player history, rewards, publications, and Hall of Fame management.
+## Stack
 
-The application is used for real club operations and has evolved together with
-the club's workflows and historical data.
+- Python 3.12, FastAPI, Uvicorn
+- aiogram 3 and Telegram webhooks
+- SQLAlchemy 2 with SQLite/aiosqlite
+- Alembic migrations
+- Pydantic Settings
+- pytest, Ruff, Pyright, and uv
+- systemd and Caddy in production
 
-## Highlights
+## Capabilities
 
-- Telegram bot built with **aiogram 3**
-- Async HTTP API built with **FastAPI**
-- Async persistence with **SQLAlchemy 2** and **aiosqlite**
-- Schema evolution managed with **Alembic**
-- Layered application architecture with explicit service and repository boundaries
-- Service-owned transactions and service-level authorization
-- Player, admin, and superadmin workflows
-- Telegram Mini App authentication with server-side `initData` signature verification
-- Tournament planning, registration, check-in, results, ratings, rewards, and history
-- Historical data import and migration utilities
-- Scheduled reward-expiration reminders
-- Telegram webhook deployment with webhook-secret validation
-- Automated unit, integration, architecture, API, and Telegram dispatcher tests
-- Production-style deployment with systemd, migrations, health checks, logs, and rollback procedures
+Players can browse the schedule, register for tournaments, inspect ratings,
+profile statistics, history, rewards, and Hall of Fame entries. ADMIN users can
+check players in and enter live results. SUPERADMIN users additionally manage
+registrations, users, seasons, the tournament calendar and constructor,
+tournament close/correction/publication, and Hall of Fame occurrences.
 
-## Tech Stack
+Tournament families contain immutable variants. A variant owns its economy,
+ordered rebuys, KO/BKO capabilities and values, bonus-point capability, prize
+coefficients and multipliers, and reward rules. A created tournament is bound
+to the selected variant, so later family edits cannot rewrite historical game
+rules.
 
-- **Python 3.12**
-- **aiogram 3**
-- **FastAPI**
-- **SQLAlchemy 2**
-- **Alembic**
-- **SQLite / aiosqlite**
-- **Pydantic Settings**
-- **Uvicorn**
-- **pytest / pytest-asyncio**
-- **Ruff**
-- **Pyright**
-- **uv**
+The versioned HTTP API under `/api/v1` exposes player and privileged workflows
+through the same application services used by Telegram. Telegram Mini App
+requests authenticate with signed `initData`; frontend-supplied identity and
+role values are never trusted.
 
 ## Architecture
 
-The main application flow follows explicit boundaries:
+Both transports use the same application boundary:
 
 ```text
-Telegram handler
-    ↓
-Service use-case
-    ↓
-Repository
-    ↓
-ORM / SQLite
+Telegram handler or HTTP route
+    -> application service
+    -> repository
+    -> SQLAlchemy ORM / SQLite
 ```
 
-The HTTP API uses the same application layer:
+Services own authorization, transactions, and business rules. Repositories use
+an existing session and never commit. Transport code works with immutable DTOs,
+not ORM instances. Notifications are delivered after commit unless they are an
+explicit part of an atomic use-case.
 
-```text
-HTTP router / dependency
-    ↓
-Service use-case
-    ↓
-Repository
-    ↓
-ORM / SQLite
-```
-
-Telegram handlers and HTTP routes are transport adapters. Business rules live
-in services and domain modules, while repositories are responsible for
-persistence operations.
-
-Public mutation use-cases own their `AsyncSession` and transaction boundary.
-Repositories receive an existing session and do not commit independently.
-
-Administrative authorization is enforced inside services through
-`AccessPolicy`, rather than relying only on Telegram UI visibility.
-
-Service-to-presentation data is passed through immutable DTOs instead of
-exposing ORM models directly.
-
-For a detailed description, see
-[docs/architecture.md](docs/architecture.md).
-
-Contributor and development rules are documented in
-[docs/development-contract.md](docs/development-contract.md).
-
-## Main Features
-
-### Players
-
-Players can:
-
-- register in the club;
-- view the current tournament schedule;
-- register for and cancel tournament participation;
-- view ratings and knockout ratings;
-- view their profile and statistics;
-- browse tournament history;
-- view active rewards;
-- access Hall of Fame information.
-
-### Tournament Operations
-
-Administrative flows cover:
-
-- tournament planning and scheduling;
-- player check-in;
-- result entry and correction;
-- tournament lifecycle management;
-- tournament publications;
-- scoring and rating updates;
-- reward handling;
-- season management.
-
-Business-date logic is timezone-aware and supports club sessions that continue
-past midnight.
-
-### Roles and Access
-
-The application has player, admin, and superadmin scenarios.
-
-Administrative permissions are checked at the service layer, so authorization
-does not depend on which buttons or commands are visible in Telegram.
-
-### Telegram Mini App API
-
-The backend exposes versioned player-facing endpoints under `/api/v1`.
-
-Current API areas include:
-
-- authenticated player bootstrap;
-- weekly tournament schedule;
-- tournament details;
-- tournament registration;
-- ratings;
-- profile;
-- tournament history;
-- Hall of Fame;
-- rewards.
-
-Telegram Mini App requests use signed Telegram `initData`:
-
-```http
-Authorization: tma <raw Telegram WebApp initData>
-```
-
-The backend verifies the signature and authentication age server-side and
-derives the trusted Telegram identity from the verified data. User IDs, Telegram
-IDs, and roles supplied by the frontend are not trusted.
-
-## Reliability and Testing
-
-The project contains automated coverage for business rules and application
-boundaries, including:
-
-- service and repository architecture constraints;
-- database constraints;
-- tournament scheduling and business-day rules;
-- registration and check-in flows;
-- result processing and corrections;
-- scoring and ratings;
-- rewards and expiration reminders;
-- historical data imports and idempotency;
-- Telegram dispatcher and callback scenarios;
-- Telegram Mini App authentication and API endpoints;
-- migration-sensitive SQLite behavior.
-
-The normal release validation includes linting, formatting, static type checks,
-the full pytest suite, Python compilation, and Alembic validation.
-
-```bash
-cd backend
-
-uv run ruff check .
-uv run ruff format . --check
-uv run pyright app
-uv run pytest -q
-uv run python -m compileall app
-uv run alembic check
-```
-
-More details are available in
-[docs/testing.md](docs/testing.md).
+See [Architecture](docs/architecture.md),
+[Domain model](docs/domain-model.md), and
+[Development contract](docs/development-contract.md).
 
 ## Local Development
 
-Create the local environment file:
+Create local configuration and install dependencies:
 
 ```bash
 cp .env.example .env
-```
-
-Install dependencies and prepare the database:
-
-```bash
 cd backend
-
 uv sync --extra dev
 uv run alembic upgrade head
 ```
@@ -208,71 +71,62 @@ Start the backend:
 uv run uvicorn app.main:app --reload
 ```
 
-The health endpoint is available at:
+The default health endpoint is `http://127.0.0.1:8100/health`. The root `.env`
+is the standard configuration file; `backend/.env` is also supported. Never
+commit tokens, webhook secrets, production database files, or backups.
 
-```text
-http://127.0.0.1:8100/health
+## Validation
+
+Run targeted tests while developing. The standard full checkpoint is:
+
+```bash
+cd backend
+uv run ruff check .
+uv run ruff format . --check
+uv run pyright app
+uv run pytest -q
+uv run python -m compileall -q app
+uv run alembic check
+git diff --check
 ```
 
-The root `.env` is the standard local configuration location. The backend also
-supports `backend/.env`.
+Schema changes additionally require fresh and production-like SQLite migration
+tests, `alembic current`, `PRAGMA foreign_key_check`, and
+`PRAGMA integrity_check`. See [Testing](docs/testing.md).
 
-## Database and Migrations
+## Database
 
-Gambit currently uses SQLite with asynchronous SQLAlchemy access.
+SQLite is the current production store. Schema changes are made only through
+Alembic. Migrations must account for populated databases, preserve historical
+identities, and fail closed when source data cannot be mapped safely.
 
-Database schema changes are managed through Alembic. Migration procedures are
-designed to account for existing production-like data rather than assuming an
-empty database.
-
-See [docs/database.md](docs/database.md) for details.
-
-## Historical Data
-
-The repository contains utilities for importing and maintaining historical club
-data, including player and rating history.
-
-Import workflows support validation and operational safeguards such as dry-run
-and idempotency where applicable.
-
-See [docs/data-import.md](docs/data-import.md).
+Constructor-era compatibility columns and legacy tournament configuration
+tables remain during the migration period. Variant-bound runtime operations use
+the immutable variant as their rule source. See [Database](docs/database.md).
 
 ## Deployment
 
-The application is designed to run as a long-lived Linux service.
+Production runs on the `gambit-oz` SSH target from `/opt/apps/gambit` as
+`gambit.service`, behind Caddy at
+`https://gambit-oz.dynv6.net`. The operator entrypoint is:
 
-The deployment workflow includes:
-
-- fast-forward Git updates;
-- dependency synchronization;
-- Alembic migrations;
-- systemd service restart;
-- journal log inspection;
-- HTTP health checks;
-- database backup before potentially destructive migrations;
-- explicit rollback procedures.
-
-Telegram updates are delivered through the FastAPI webhook endpoint:
-
-```text
-POST /webhooks/tg
+```bash
+scripts/deploy.sh
 ```
 
-When public webhook deployment is enabled, startup requires a configured
-Telegram webhook secret and incoming updates are validated against it.
-
-See [docs/deployment.md](docs/deployment.md).
+The server-side script performs preflight checks, stops SQLite writers, creates
+and verifies a consistent backup, fast-forwards Git, syncs dependencies,
+migrates, validates the database, starts the service, and checks health. Read
+[Deployment](docs/deployment.md) before any production operation.
 
 ## Documentation
 
-Additional project documentation:
-
-- [Architecture](docs/architecture.md)
-- [Domain model](docs/domain-model.md)
-- [Bot flows](docs/bot-flows.md)
-- [Admin concept](docs/admin-concept.md)
-- [Database and migrations](docs/database.md)
-- [Data import](docs/data-import.md)
-- [Testing](docs/testing.md)
-- [Deployment](docs/deployment.md)
-- [Development contract](docs/development-contract.md)
+- [Architecture](docs/architecture.md) - layers, services, authorization, and transactions
+- [Domain model](docs/domain-model.md) - entities and business invariants
+- [Database](docs/database.md) - schema, constraints, and migration policy
+- [Bot flows](docs/bot-flows.md) - current player, ADMIN, and SUPERADMIN scenarios
+- [Data import](docs/data-import.md) - historical import procedures
+- [Testing](docs/testing.md) - automated tiers and manual smoke checks
+- [Deployment](docs/deployment.md) - production topology, backup, recovery, and rollback
+- [Development contract](docs/development-contract.md) - contributor guardrails
+- [Roadmap](docs/roadmap.md) - confirmed remaining work and limitations

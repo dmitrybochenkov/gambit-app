@@ -1,472 +1,247 @@
 # Domain Model
 
-## Identity Naming
+This document records current entities and business invariants. Database-level
+details are in [database.md](database.md).
 
-- `telegram_id` is the external Telegram user ID. It is used at Telegram
-  boundaries, public service use-cases, actor lookup, and notifications.
-- `user_id` is internal `users.id` in account, access, audit, and system-user
-  contexts.
-- `player_id` is internal `users.id` in gameplay contexts, such as
-  `TournamentRegistration.player_id`, `TournamentResult.player_id`, ratings,
-  history, and profile statistics.
+## User And Access
 
-`Player` is not a separate ORM entity. Any `ACTIVE User` can act as a player;
-`role` controls access level, not play eligibility.
+`User` is the canonical player and actor identity.
 
-## User
+- `telegram_id` is nullable for imported/offline users and unique when present.
+- Display names are canonical presentation data but are not identity and may be
+  duplicated for historical users.
+- Status is `active` or `blocked`; role is `player`, `admin`, or `superadmin`.
+- ADMIN and SUPERADMIN users remain eligible to play.
+- Gender is nullable (`male`/`female` when known), is never inferred, and can be
+  completed during check-in.
 
-Represents a Telegram user, historical player, or offline player profile.
-
-Fields:
-
-- `id`
-- `telegram_id`
-- `display_name`
-- `display_name_normalized`
-- `gender`: `male`, `female`, or `NULL`
-- `role`: `player`, `admin`, `superadmin`
-- `status`: `active`, `blocked`
-- `created_at`
-- `updated_at`
-
-Rules:
-
-- `id` is the stable internal identity.
-- `telegram_id` is nullable for historical/offline users.
-- `display_name_normalized` is used for search and matching, not as a database
-  identity.
-- Duplicate normalized display names are allowed at database level.
-- Public self-registration blocks accidental duplicate names as a business
-  rule.
-- `gender = NULL` means unknown or not specified. Gender is never inferred from
-  a name and is not requested during online registration.
-- ADMIN may fill missing gender during in-person check-in; SUPERADMIN may
-  correct it from the user management flow.
-- Public result publication may decorate female players in the five prize/result
-  rows with `🌸`. The stored `display_name` remains unchanged.
-
-## Season
-
-Rating period selected by tournament date.
-
-Fields:
-
-- `id`
-- `name`
-- `scoring_config_id`
-- `starts_at`
-- `ends_at`
-- `is_statistics_visible`
-
-Rules:
-
-- Season lifecycle is date-driven; there is no persisted `Season.status`.
-- `ends_at IS NULL` means the only open-ended season range.
-- SQLite enforces at most one open-ended season through
-  `uq_seasons_open_ended`.
-- Tournament creation assigns the season found for that tournament date.
-- Season creation drafts live only in Telegram FSM until confirmation.
-- Hall of Fame and season statistics only expose seasons whose statistics are
-  visible and whose date range is completed for the current business date.
-- Technical `created_at` and `updated_at` timestamps are not part of the
-  current season domain contract.
+Administrative services authorize by internal `User.id`. Telegram IDs remain
+transport identifiers for linking and delivery.
 
 ## RegistrationRequest
 
-Telegram-originated request to create a new player profile or link a Telegram
-account to an existing historical user.
+A request is either a new-player registration or a request to link Telegram to
+an existing user. It moves from `pending` to `approved` or `rejected`.
+SUPERADMIN review decisions are claimed and committed atomically. Notifications
+use the committed outcome and are sent best effort after commit.
 
-Fields:
+## Season And ScoringConfig
 
-- `id`
-- `telegram_id`
-- `request_type`: `new_player`, `link_existing_player`
-- `status`: `pending`, `approved`, `rejected`
-- `requested_display_name`
-- `requested_display_name_normalized`
-- `requested_link_name`
-- `candidate_user_id`
-- `reviewed_at`
-- `created_at`
-- `updated_at`
+Seasons are date ranges. Lifecycle is derived from `starts_at`, `ends_at`, and
+the club business date; no mutable season status exists. At most one season is
+open ended. `is_statistics_visible` controls public statistical visibility.
 
-Rules:
+`ScoringConfig` remains a versioned compatibility and season-default record.
+Variant-bound tournament calculations use immutable variant rules. A
+tournament keeps its own `scoring_config_id` for historical compatibility.
 
-- `telegram_id` stores the Telegram actor/source identity.
-- `candidate_user_id` stores internal `users.id` for the historical user the
-  actor wants to link.
-- Registration review is a SUPERADMIN use-case.
-- Result notifications for registration review go to active SUPERADMIN users
-  with real Telegram IDs, not ordinary ADMIN users.
+## Tournament Family And Variant
 
-## ScoringConfig
+`ConstructorTournamentType` is the family:
 
-Versioned scoring rules linked from seasons and copied to tournaments.
+- mutable `name` and `description`;
+- mutable compact `calendar_prefix`;
+- `is_archived` availability state.
 
-Fields:
+An active prefix is unique. Renaming a family changes current presentation but
+does not modify variant IDs or game rules.
 
-- `id`
-- `place_1_coefficient`
-- `place_2_coefficient`
-- `place_3_coefficient`
-- `place_4_coefficient`
-- `place_5_coefficient`
-- `knockout_small_points`
-- `knockout_big_points`
-- `knockout_main_points`
-- `knockout_main_final_points`
-- `created_at`
-- `updated_at`
+`TournamentVariant` is an immutable configuration occurrence:
 
-Rules:
+- family and positive `variant_number`;
+- complete SHA-256 semantic `fingerprint`;
+- KO and BKO enablement with independent point values;
+- bonus-point capability;
+- common prize multiplier;
+- archival and `legacy_unknown` flags.
 
-- Coefficients are stored as decimals.
-- Place coefficients are not required to sum to `1`; v2 uses
-  `0.45/0.30/0.20/0.15/0.10`.
-- `knockout_main_points` and `knockout_main_final_points` are nullable for v1
-  configurations.
-- New tournament creation copies `Season.scoring_config_id` into
-  `Tournament.scoring_config_id`.
-- Tournament calculation and recalculation use `Tournament.scoring_config_id`;
-  later season-default changes do not affect existing tournaments.
-- New scoring rules require a new configuration row.
+Within one family, variant number and fingerprint are unique. New variants are
+created from a full source snapshot, must differ from it, and are inserted
+atomically. Existing variants are archived rather than edited.
+
+### Economy
+
+`EconomyOperation` deduplicates an operation by `(kind, fee_rub, chips)`.
+`VariantOperation` gives it variant ownership and position.
+
+- Every non-legacy variant has exactly one entry at position 1.
+- Addon is optional and, when present, is position 1.
+- Rebuys are ordered, repeatable, and contiguous from position 1.
+- Fees are nonnegative; chip amounts are positive.
+
+### Prize Rules And Scoring
+
+Each `VariantPrizeRule` has a unique positive place, nonnegative coefficient,
+and nonnegative place multiplier. Places are contiguous from 1. Coefficients
+are independent multipliers of the tournament fund and are not required to sum
+to 100%.
+
+For a prize result, tournament points are calculated from:
+
+```text
+tournament_fund
+  * place coefficient
+  * variant common multiplier
+  * place multiplier
+```
+
+The calculation rounds with `ROUND_HALF_UP` to two decimals. KO and BKO points
+come from independent variant flags/values. `bonus_points` is a nonnegative
+integer entered as a result fact and contributes directly to total points.
+
+The special `legacy_unknown` variant has no invented economy, prize, reward, or
+KO rules. Stored imported points remain readable, but operations requiring
+recalculation fail closed.
+
+### Reward Rules
+
+`VariantRewardRule` currently represents only `prize_stack_bonus` behavior:
+
+- unique place within a variant;
+- positive chip amount;
+- positive validity in calendar days;
+- place must exist in the variant's prize rules.
+
+An empty rule set means no automatic rewards. Reward rules are part of the
+variant fingerprint and therefore historical semantics.
 
 ## Tournament
 
-Poker tournament in the club schedule.
+A `Tournament` is one scheduled occurrence:
 
-Fields:
+- exactly one calendar date;
+- season and compatibility scoring config;
+- immutable `variant_id` for current runtime rules;
+- nullable legacy `tournament_type_id` during transition;
+- status `active` or `closed`;
+- `registration_open` independent from publication;
+- nullable `tournament_fund`.
 
-- `id`
-- `season_id`
-- `tournament_type_id`
-- `scoring_config_id`
-- `date`
-- `tournament_fund`
-- `status`: `active`, `closed`
-- `created_at`
-- `updated_at`
+One tournament per date is enforced by service validation and a DB unique
+constraint. Live close requires a positive fund divisible by 10. Imported
+legacy closed tournaments may retain `NULL` because their saved points are
+authoritative.
 
-Rules:
-
-- `active` is editable/operational.
-- `closed` is the only published result state.
-- `scoring_config_id` is fixed when the tournament is created and is the
-  authoritative scoring configuration for that tournament.
-- Cancelled tournaments are deleted rather than status-tracked.
-- Live close workflow requires a positive integer `tournament_fund` divisible by
-  `10` before moving a tournament to `closed`.
-- Historical/imported closed tournaments may have `tournament_fund = NULL`
-  because old rating sheets contain calculated rating points, not the original
-  tournament fund.
-- If `tournament_fund` is set, the database requires it to be positive and
-  divisible by `10`.
-- One tournament date is allowed in the database.
-- Manual calendar planning creates one selected date at a time.
-- Calendar template autofill is available only for an empty full gaming week;
-  confirmation rebuilds and creates the complete Wednesday-to-Sunday plan.
-
-## TournamentRegistration
-
-Pre-registration intent before check-in.
-
-Fields:
-
-- `id`
-- `tournament_id`
-- `player_id`
-- `created_at`
-
-Rules:
-
-- Row exists means the player is registered.
-- Cancellation deletes the row.
-- Registration rows are immutable after creation.
-- Cancellation is blocked after check-in because `TournamentResult` is already
-  the actual tournament composition.
-- One registration row per player per tournament.
-
-## TournamentResult
-
-Actual check-in row and final result for a tournament player.
-
-Fields:
-
-- `id`
-- `tournament_id`
-- `player_id`
-- `source`: `registered`, `walk_in_existing`, `walk_in_new`
-- `checked_in_at`
-- `checked_in_by_user_id`
-- `place`
-- `knockouts_count`
-- `big_knockouts_count`
-- `bonus_points`
-- `tournament_points`
-- `knockout_points`
-- `created_at`
-- `updated_at`
-
-Rules:
-
-- Check-in creates the row.
-- Admin result entry edits fields on this same row.
-- One result/check-in row per player per tournament.
-- `place` is empty or `1..5`.
-- Database allows duplicate places for historical ties.
-- Live `ResultService` prevents duplicate assigned places in ordinary
-  result-entry flows.
-- Knockout counts and point fields are nonnegative.
-- `bonus_points` is an integer, `NOT NULL`, default `0`, and `>= 0`.
-- `total_points` is derived as
-  `tournament_points + knockout_points + bonus_points`.
-
-## TournamentType
-
-Reusable tournament identity and public naming.
-
-Fields:
-
-- `id`
-- `code`
-- `name`
-- `short_name`
-- `calendar_code`
-- `description`
-- `is_creatable`
-
-Rules:
-
-- `short_name` is a compact human-readable tournament name used in history,
-  profile, and API presentation.
-- `calendar_code` is the compact DB-driven code used only by calendar cells
-  and calendar legends.
-- `is_creatable = true` means administrators may create new tournaments of
-  this type.
-- `is_creatable = false` keeps historical/existing tournaments readable and
-  correctable, but removes the type from new tournament creation choices.
-
-## TournamentTypeRule
-
-Reusable tournament scoring capabilities.
-
-Fields:
-
-- `id`
-- `tournament_type_id`
-- `points_multiplier`
-- `prize_place_multiplier`
-- `prize_place_multiplier_places`
-- `knockout_mode`: `none`, `small`, `small_big`, `main_ko`
-- `supports_bonus_points`
-
-Rules:
-
-- `prize_place_multiplier_places` is persisted as JSON only through the domain
-  codec in `backend/app/domain/prize_multiplier_places.py`.
-- `NULL` means prize-place multiplier is disabled.
-- Non-empty values are sorted unique integer places from `1` to `5`.
-- `mystery_bounty` currently uses `knockout_mode = small` and
-  `supports_bonus_points = true`.
-- Mystery Bounty result entry uses KO, does not use Boss KO, and supports bonus
-  points.
-- Mystery Bounty scoring uses saved result fields:
-  `total_points = tournament_points + knockout_points + bonus_points`.
-- `main_ko` uses the same result fields as `small_big`, but reads
-  `ScoringConfig.knockout_main_points` and
-  `ScoringConfig.knockout_main_final_points`.
-
-## TournamentEconomyConfig / TournamentRebuyConfig
-
-Economy configuration belongs to the tournament type, not to a weekly planning
-draft. Admin weekly planning selects tournament day and tournament type only.
-Public schedule formatting reads buy-in, stack, rebuy, addon, and description
-from tournament type configuration.
+New calendar and weekly-template creation use selectable, non-archived,
+non-legacy variants. Archiving a variant prevents future selection and removes
+it from active templates without rewriting existing tournaments.
 
 ## WeeklyTournamentTemplate
 
-Default planning row for a weekday.
+Templates bind weekday and rotation order to `variant_id`; the legacy type FK
+is nullable compatibility data. They are defaults for future planning only.
+Autofill creates a draft/preview and revalidates before apply. Sunday rotation
+is deterministic from active rows and existing calendar history.
 
-Fields:
+## TournamentRegistration And Check-In
 
-- `weekday`
-- `tournament_type_id`
-- `rotation_order`
-- `is_active`
+`TournamentRegistration` records intent to attend. It is not a result and is
+not deleted when a normally registered player checks in.
 
-Rules:
+Check-in creates one `TournamentResult` with source:
 
-- Weekly planning supports Wednesday, Thursday, Friday, Saturday, and Sunday.
-- Sunday rotation is DB-driven by active template rows with `rotation_order`.
-- Templates are defaults for new planning only. Created tournaments keep their
-  concrete `tournament_type_id`.
+- `registered`;
+- `walk_in_existing`;
+- `walk_in_new`.
 
-## TournamentPhoto
+Registered candidates are registrations minus existing results. Optional
+gender completion, optional reward redemption, and result creation are atomic.
+Repeated check-in is idempotent.
 
-Telegram photo attached to a tournament.
+Only checked-in result rows count as participants. If five players register and
+three check in, close requires places 1-3, not fictitious places 4-5. A mistaken
+OPEN check-in can be removed by SUPERADMIN before close; that operation removes
+the result and scoped registration/combinations but never the `User`.
 
-Fields:
+## TournamentResult
 
-- `id`
-- `tournament_id`
-- `telegram_file_id`
-- `telegram_file_unique_id`
-- `uploaded_by_user_id`
-- `position`
-- `created_at`
+The row is both check-in evidence and the final result:
 
-Rules:
+- player and source;
+- optional place;
+- KO/BKO counts;
+- nonnegative integer bonus points;
+- persisted tournament and knockout points;
+- audit actor/timestamps.
 
-- One Telegram unique file can be stored once per tournament.
-- Photos are part of close readiness and public result preview.
-- Admin and SUPERADMIN photo presentation uses a control-message pattern:
-  the control panel is restored after media is sent.
+One player has at most one result per tournament. Live validation rejects
+duplicate positive places and requires every configured prize place up to the
+actual participant count. Total points are tournament points + knockout points
++ bonus points.
 
-## TournamentCombination
+## Close And Publication
 
-Manual tournament combinations of the evening.
+Close readiness validates participants, required fields, capabilities, fund,
+and photos. Successful close atomically calculates result points, issues
+variant-configured rewards, and changes status to `closed`. Player reward
+notifications occur after commit and are best effort.
 
-Fields:
+Schedule and result publication are separate from approval, registration-open,
+and close. `TournamentPublication` records destination and content hash so an
+unchanged publication is idempotent.
 
-- `id`
-- `tournament_id`
-- `player_id`
-- `combination_type`: `four_of_a_kind`, `straight_flush`, `royal_flush`
-- `rank`
-- `created_at`
+## CLOSED Correction
 
-Rules:
+CLOSED correction is a staged SUPERADMIN use-case. The immutable draft contains
+original and proposed fund/result snapshots. Editing place, KO, BKO, bonus,
+players, or fund changes only the draft. Telegram bonus input accepts any
+nonnegative integer, including zero and values above 15.
 
-- One row per tournament/player/combination type.
-- `rank` is allowed only for four of a kind and stores the card rank.
-- Combination publication uses these rows; result scoring is independent.
-
-## TournamentPublication
-
-Idempotency record for public Telegram publications.
-
-Fields:
-
-- `id`
-- `tournament_id`
-- `publication_type`: `results`, `schedule`
-- `destination_type`: `group`, `channel`
-- `destination_chat_id`
-- `content_hash`
-- `telegram_message_id`
-- `published_at`
-- `published_by_user_id`
-
-Rules:
-
-- Results and schedule can be published to configured group/channel
-  destinations.
-- Idempotency identity is
-  `publication_type + destination_type + destination_chat_id + content_hash`.
-- Publishing is independent from closing. Result notifications and reward
-  notifications are also independent from public publication.
+Preview validates draft freshness and shows result/reward changes. Explicit
+apply revalidates, recalculates through the source variant, reconciles rewards,
+commits atomically, and then sends best-effort notifications. Used rewards can
+produce warnings; correction does not silently alter publication state.
 
 ## PlayerReward
 
-Prize-stack bonus granted to players in places 1-3 after tournament close.
+`PlayerReward` records a concrete `prize_stack_bonus` occurrence:
 
-Fields:
+- player, source tournament/place, chips, issue date, and validity;
+- optional complete redemption state;
+- optional expiration-reminder timestamp.
 
-- `id`
-- `player_id`
-- `reward_type`: `prize_stack_bonus`
-- `chips_amount`
-- `source_tournament_id`
-- `source_place`
-- `issued_at`
-- `valid_through`
-- `redeemed_at`
-- `redeemed_tournament_id`
-- `redeemed_by_user_id`
-- `redeemed_tournament_day`
-- `expiration_reminder_sent_at`
+Issuance is unique per source tournament, player, and reward type. At most one
+reward may be redeemed by a player per business day. Redemption is part of the
+check-in transaction. Correction derives desired rewards from the source
+tournament's immutable rules and preserves lifecycle semantics.
 
-Rules:
+## TournamentCombination
 
-- Place 1 receives `40_000`, place 2 receives `30_000`, place 3 receives
-  `20_000`.
-- Validity is `7` business days from the source tournament lifecycle.
-- Expiration reminder becomes due `4` days before `valid_through`; scheduler run
-  hour is configured by `REWARD_REMINDER_RUN_HOUR`.
-- One reward can be redeemed per player per tournament day.
-- Reward issuance is idempotent by
-  `source_tournament_id + player_id + reward_type`.
-- Reward correction for CLOSED tournaments is reconciled by
-  `PlayerRewardService`; corrected rewards keep source-tournament lifecycle
-  semantics rather than correction-time semantics.
+Each row is an independently identified achievement event with type
+`four_of_a_kind`, `straight_flush`, or `royal_flush`. Four of a kind stores an
+optional rank; other types must not. Identical type and rank occurrences may be
+recorded repeatedly for the same player and tournament. Deletion addresses one
+row by ID, and publication preserves duplicates in deterministic order.
 
-## Closed Tournament Correction
+## Photos And Browser Media
 
-SUPERADMIN can correct CLOSED tournament data. Current implementation edits
-result fields/player replacement in the stored result rows, then a finish step
-validates readiness, recalculates points, reconciles player rewards, updates the
-correction snapshot, and sends best-effort notifications.
+Tournament and Hall of Fame photos store Telegram file identifiers and stable
+ordering. Telegram uses them directly. Browser routes fetch and stream content
+through the bot adapter; raw file identifiers are not browser URLs.
 
-This is the current contract. It is not a fully staged, reversible draft model.
+## Hall Of Fame
 
-## Hall Of Fame Achievements
+`HallOfFameAchievement` is the canonical occurrence. It stores player, season,
+stable kind, and `awarded_at`. `AchievementType` stores canonical title,
+standard emoji, and nullable `custom_emoji_id`.
 
-`HallOfFameAchievement` is the authoritative achievement occurrence model.
+Canonical hierarchy:
 
-Fields:
+1. `grand_season` - 💍 Победитель Grand Season
+2. `rating_winner` - 🏆 Победитель Season Rating
+3. `ko_rating_winner` - 💥 Победитель KO Season Rating
+4. `grand_month` - 🏅 Победитель Grand Month
+5. `grand_knockout` - 🥊 Победитель Grand Knockout
 
-- `id`: occurrence identity;
-- `season_id`;
-- `player_id`;
-- `kind`: stable machine identifier;
-- `awarded_at`: chronology field;
-- timestamps.
+Singleton kinds are unique per season; repeatable Grand Month and Grand
+Knockout occurrences retain independent IDs. Hierarchical legends use the
+canonical order. Player history may use chronological order where explicitly
+intended. Custom emoji are Telegram presentation metadata, not domain identity.
 
-`AchievementType` is canonical presentation metadata keyed by the same stable
-`kind` and stores `title`, fallback `emoji`, and nullable `custom_emoji_id`.
-Application code joins this metadata rather than maintaining copies of titles
-or emoji as achievement identity.
+## Historical Import
 
-Kinds, in canonical presentation order:
-
-- `rating_winner`;
-- `ko_rating_winner`;
-- `grand_season`;
-- `grand_month`;
-- `grand_knockout`.
-
-Rules:
-
-- `rating_winner`, `ko_rating_winner`, and `grand_season` are unique per season
-  and kind.
-- `grand_month` and `grand_knockout` are repeatable occurrences.
-- Rating badges preserve every occurrence and order them by `awarded_at ASC`,
-  canonical kind order, then occurrence `id ASC`.
-- Rating legends are dynamic and unique by kind, use canonical kind order, and
-  derive their title from achievement metadata. Lowercasing only the first
-  title character is Telegram legend formatting, not stored metadata.
-- Profile honours are grouped and navigated by season. A selected season shows
-  all of its occurrences; there is no separate occurrence pagination within a
-  season. When only one achievement season exists, the redundant season
-  navigation row is omitted.
-- Date presentation for repeatable achievements is a presentation concern;
-  `awarded_at` remains the stored chronology source.
-- Hall of Fame and rating/profile honours read occurrences; they do not derive
-  winners mathematically from current rating rows.
-
-`hall_of_fame_photos` stores ordered Telegram photo references by season. The
-former `season_hall_of_fame` table was a legacy champion/knockout and photo-slot
-model used in migration history; the current schema no longer contains it.
-
-## Import Semantics
-
-Historical result import creates closed `legacy_unknown` tournaments and
-`TournamentResult` rows with `source = walk_in_existing`.
-
-For historical tournaments:
-
-- `tournament_fund = NULL`; importer must not reconstruct, round, or fake a fund
-  from calculated rating points.
-- `Количество очков за турнир`, `Количество очков за КО`, and `Доп.очки` are
-  imported as authoritative historical result points.
-- Bonus points must be integer; fractional values fail fast.
+Rating-history import creates closed `legacy_unknown` tournaments bound to the
+unique unknown variant. Source result point columns are authoritative and are
+never reconstructed from a missing fund. Import is dry-run by default,
+transactional, idempotent, and fail-closed for unresolved identities or
+incompatible schema/data.
