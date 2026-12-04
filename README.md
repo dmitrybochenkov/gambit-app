@@ -79,12 +79,14 @@ uv run python -m app.cli.create_initial_superadmin \
 Start the backend:
 
 ```bash
-uv run uvicorn app.main:app --reload
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload
 ```
 
-The default health endpoint is `http://127.0.0.1:8100/health`. The root `.env`
-is the standard configuration file; `backend/.env` is also supported. Never
-commit tokens, webhook secrets, production database files, or backups.
+The command above exposes the health endpoint at
+`http://127.0.0.1:8100/health`. Host and port are process-launch settings, not
+application environment variables. The root `.env` is the standard
+configuration file; `backend/.env` is also supported. Never commit tokens,
+webhook secrets, production database files, or backups.
 
 Alembic creates the scoring configurations, seasons, tournament format and
 variant catalog, weekly template, and achievement-type metadata required by a

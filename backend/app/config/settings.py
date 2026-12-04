@@ -9,9 +9,6 @@ BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 class Settings(BaseSettings):
     app_name: str = "Gambit App"
-    app_host: str = "127.0.0.1"
-    app_port: int = 8100
-    debug: bool = False
     public_base_url: str = ""
     club_timezone: str = "Europe/Moscow"
     tournament_day_start_hour: int = 11

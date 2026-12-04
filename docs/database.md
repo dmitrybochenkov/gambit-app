@@ -33,7 +33,7 @@ uv run alembic upgrade head
 uv run python -m app.cli.create_initial_superadmin \
   --telegram-id <id> \
   --display-name "<name>"
-uv run uvicorn app.main:app --reload
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload
 ```
 
 The migration chain creates the scoring configurations, dated/open-ended

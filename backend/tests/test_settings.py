@@ -56,3 +56,17 @@ def test_tournament_day_start_hour_must_be_valid() -> None:
 def test_telegram_webapp_auth_max_age_must_be_positive() -> None:
     with pytest.raises(ValueError):
         Settings(_env_file=None, telegram_webapp_auth_max_age_seconds=0)
+
+
+def test_obsolete_environment_variables_are_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_HOST", "0.0.0.0")
+    monkeypatch.setenv("APP_PORT", "9999")
+    monkeypatch.setenv("DEBUG", "false")
+
+    Settings(_env_file=None)
+
+    assert "app_host" not in Settings.model_fields
+    assert "app_port" not in Settings.model_fields
+    assert "debug" not in Settings.model_fields
