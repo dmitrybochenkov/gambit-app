@@ -8,7 +8,11 @@ readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 readonly BACKEND_DIR="$REPO_ROOT/backend"
 readonly SERVICE_NAME="${GAMBIT_SERVICE_NAME:-gambit.service}"
-readonly DB_PATH="${GAMBIT_DB_PATH:-$REPO_ROOT/data/gambit.db}"
+configured_db_path="${GAMBIT_DB_PATH:-$REPO_ROOT/data/gambit.db}"
+if [[ "$configured_db_path" != /* ]]; then
+    configured_db_path="$REPO_ROOT/$configured_db_path"
+fi
+readonly DB_PATH="$configured_db_path"
 readonly BACKUP_DIR="${GAMBIT_BACKUP_DIR:-$REPO_ROOT/data/backups}"
 readonly HEALTH_URL="${GAMBIT_HEALTH_URL:-http://127.0.0.1:8100/health}"
 readonly REMOTE_NAME="${GAMBIT_DEPLOY_REMOTE:-origin}"
@@ -169,7 +173,7 @@ remote_alembic_head() {
 }
 
 log_stage "$stage"
-for command_name in git uv sqlite3 curl sudo systemctl journalctl sha256sum flock fuser sed awk head wc rm; do
+for command_name in git uv sqlite3 curl sudo systemctl journalctl sha256sum flock fuser sed awk head wc rm realpath; do
     require_command "$command_name"
 done
 
@@ -190,6 +194,26 @@ if [[ ! -f "$BACKEND_DIR/alembic.ini" || ! -f "$BACKEND_DIR/pyproject.toml" ]]; 
 fi
 if [[ ! -f "$DB_PATH" ]]; then
     printf 'Production database does not exist: %s\n' "$DB_PATH" >&2
+    false
+fi
+
+runtime_db_path="$(cd "$BACKEND_DIR" && uv run python -m app.cli.resolve_database_path)"
+if [[ "$runtime_db_path" != /* ]]; then
+    printf 'Runtime database resolver did not return an absolute path.\n' >&2
+    false
+fi
+deployment_db_path="$(realpath "$DB_PATH")"
+runtime_db_path="$(realpath "$runtime_db_path")"
+if [[ "$deployment_db_path" != "$runtime_db_path" ]]; then
+    printf 'Deployment database does not match the runtime/Alembic database.\n' >&2
+    printf 'Deployment database: %s\nRuntime database: %s\n' \
+        "$deployment_db_path" "$runtime_db_path" >&2
+    false
+fi
+service_environment_files="$(sudo systemctl show "$SERVICE_NAME" --property=EnvironmentFiles --value)"
+if [[ "$service_environment_files" != *"$REPO_ROOT/.env"* ]]; then
+    printf '%s must load environment from %s/.env.\n' \
+        "$SERVICE_NAME" "$REPO_ROOT" >&2
     false
 fi
 

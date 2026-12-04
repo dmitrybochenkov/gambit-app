@@ -14,6 +14,7 @@ from app.db.models.enums import (
 from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
 from app.db.session import SessionFactory
+from app.db.transactions import acquire_sqlite_write_lock
 from app.domain.open_tournament_edit_policy import can_edit_open_tournament_for_actor
 from app.domain.tournament_close_policy import is_tournament_closeable
 from app.domain.tournament_day import resolve_tournament_day
@@ -141,6 +142,7 @@ class ResultService:
         value: int,
     ) -> TournamentResultsView:
         async with self.session_factory() as session:
+            await acquire_sqlite_write_lock(session)
             actor = await access_policy.require_admin(session, actor_user_id)
             tournament = await self._require_editable_tournament_for_actor(
                 session,
@@ -203,6 +205,7 @@ class ResultService:
     ) -> TournamentResultsView:
         fund = validate_tournament_fund(tournament_fund)
         async with self.session_factory() as session:
+            await acquire_sqlite_write_lock(session)
             await access_policy.require_superadmin(session, actor_user_id)
             tournament = await self._require_closeable_tournament(session, tournament_id)
             view = await self._results_view(session, tournament.id)

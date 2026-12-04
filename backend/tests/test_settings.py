@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.config.settings import DEFAULT_DATABASE_PATH, PROJECT_ROOT, Settings
+from app.config.settings import BACKEND_ROOT, DEFAULT_DATABASE_PATH, PROJECT_ROOT, Settings
 
 REQUIRED_SETTINGS = {
     "club_timezone": "Europe/Moscow",
@@ -42,6 +42,73 @@ def test_database_url_override_is_preserved() -> None:
 
     assert settings.effective_database_url == "sqlite+aiosqlite:////tmp/override.db"
     assert settings.effective_sync_database_url == "sqlite:////tmp/override.db"
+
+
+def test_relative_database_url_is_resolved_from_project_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    settings = build_settings(database_url="sqlite+aiosqlite:///data/relative.db")
+
+    assert settings.effective_sqlite_database_path == PROJECT_ROOT / "data/relative.db"
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    ["postgresql+asyncpg://localhost/gambit", "sqlite+aiosqlite:///:memory:"],
+)
+def test_non_filesystem_sqlite_database_is_rejected_for_deployment(
+    database_url: str,
+) -> None:
+    settings = build_settings(database_url=database_url)
+
+    with pytest.raises(ValueError, match="SQLite"):
+        _ = settings.effective_sqlite_database_path
+
+
+def test_env_files_are_absolute_and_cwd_independent() -> None:
+    assert Settings.model_config["env_file"] == (
+        BACKEND_ROOT / ".env",
+        PROJECT_ROOT / ".env",
+    )
+
+
+@pytest.mark.parametrize("cwd", [PROJECT_ROOT, BACKEND_ROOT])
+def test_settings_load_required_process_environment_from_supported_working_directories(
+    monkeypatch: pytest.MonkeyPatch,
+    cwd: Path,
+) -> None:
+    monkeypatch.chdir(cwd)
+
+    settings = Settings()
+
+    assert settings.club_timezone == "Europe/Moscow"
+
+
+def test_public_url_requires_complete_telegram_webhook_configuration() -> None:
+    with pytest.raises(ValidationError, match="TELEGRAM_BOT_TOKEN"):
+        build_settings(public_base_url="https://gambit.example")
+    with pytest.raises(ValidationError, match="TELEGRAM_WEBHOOK_SECRET"):
+        build_settings(
+            public_base_url="https://gambit.example",
+            telegram_bot_token="token",
+        )
+
+    settings = build_settings(
+        public_base_url="https://gambit.example",
+        telegram_bot_token="token",
+        telegram_webhook_secret="secret",
+    )
+    assert settings.effective_public_base_url == "https://gambit.example"
+
+
+def test_local_start_without_telegram_configuration_remains_supported() -> None:
+    settings = build_settings(public_base_url="")
+
+    assert settings.telegram_bot_token == ""
+    assert settings.telegram_webhook_secret == ""
 
 
 @pytest.mark.parametrize(

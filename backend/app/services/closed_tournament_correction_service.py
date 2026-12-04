@@ -11,6 +11,7 @@ from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
 from app.db.repositories.user_repository import UserRepository
 from app.db.session import SessionFactory
+from app.db.transactions import acquire_sqlite_write_lock
 from app.services.access_policy import access_policy
 from app.services.dto.results import (
     ClosedTournamentCorrectionDraftView,
@@ -443,6 +444,7 @@ class ClosedTournamentCorrectionService:
     ) -> ClosedTournamentCorrectionResultView:
         async with self.session_factory() as session:
             try:
+                await acquire_sqlite_write_lock(session)
                 superadmin = await access_policy.require_superadmin(session, actor_user_id)
                 tournament = await self._require_closed_tournament(session, draft.tournament_id)
                 await self._validate_draft_current(session, tournament, draft)

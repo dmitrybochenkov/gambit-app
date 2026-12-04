@@ -12,8 +12,10 @@ The application exposes:
 
 - `GET /health`;
 - `POST /webhooks/tg` for aiogram updates;
-- versioned player and privileged routes under `/api/v1`;
-- static WebApp/site assets configured by the runtime.
+- versioned player and privileged routes under `/api/v1`.
+
+The repository reserves `site/` and `webapp/`, but neither browser frontend is
+implemented or served by the current runtime.
 
 Production uses one systemd service and one SQLite database. Caddy terminates
 public HTTPS and proxies to `127.0.0.1:8100`.
@@ -79,6 +81,11 @@ transport behavior. Architecture tests guard these boundaries.
 One mutation use-case owns one session and one commit/rollback boundary.
 Repositories participating in it share that session.
 
+Critical SQLite read-then-write use-cases acquire a database write reservation
+before authorization and authoritative state reads. This serializes result
+editing/close, correction apply, check-in, participant deletion, and reward
+redemption across independent processes without relying on in-memory locks.
+
 Atomic examples include:
 
 - registration-review decisions;
@@ -91,6 +98,11 @@ Atomic examples include:
 Telegram notifications are normally best effort after commit. A failed delivery
 does not undo a successful mutation. Notification ports carry semantic data;
 application services do not depend on aiogram types.
+
+Telegram intentionally uses `MemoryStorage` for FSM state and requests
+`drop_pending_updates=True` when installing the webhook. FSM drafts therefore do
+not survive process restarts, and updates queued while the bot is offline are
+discarded when the webhook is reinstalled.
 
 ## Authorization And Identity
 

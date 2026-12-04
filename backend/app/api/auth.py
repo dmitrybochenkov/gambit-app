@@ -99,9 +99,9 @@ def authorization_to_init_data(authorization: str | None) -> str:
 def _parse_auth_date(value: str) -> datetime:
     try:
         timestamp = int(value)
-    except ValueError as exc:
+        return datetime.fromtimestamp(timestamp, tz=UTC)
+    except (OSError, OverflowError, ValueError) as exc:
         raise TelegramWebAppAuthError("Malformed initData auth_date") from exc
-    return datetime.fromtimestamp(timestamp, tz=UTC)
 
 
 def _parse_user(value: str) -> dict[str, object]:

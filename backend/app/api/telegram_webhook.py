@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import APIRouter, Header, HTTPException, status
 
 from app.bot.telegram.runtime import telegram_bot, telegram_dispatcher
@@ -17,9 +19,9 @@ async def telegram_webhook(
             detail="Telegram bot is not configured",
         )
 
-    if (
-        not settings.telegram_webhook_secret
-        or x_telegram_bot_api_secret_token != settings.telegram_webhook_secret
+    if not settings.telegram_webhook_secret or not hmac.compare_digest(
+        x_telegram_bot_api_secret_token or "",
+        settings.telegram_webhook_secret,
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

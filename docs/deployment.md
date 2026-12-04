@@ -17,9 +17,9 @@ Caddy terminates public TLS and proxies to the loopback application. The old
 `gambit-oz.dimension-x.dedyn.io` name is not a production endpoint.
 
 When `PUBLIC_BASE_URL` is set, runtime uses Telegram webhook mode and requires
-`TELEGRAM_WEBHOOK_SECRET`. Telegram requests without the matching secret-token
-header are rejected. Secrets belong in production environment configuration and
-must never be printed or committed.
+both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`. Telegram requests
+without the matching secret-token header are rejected. Secrets belong in
+production environment configuration and must never be printed or committed.
 
 The production `.env` must explicitly define `CLUB_TIMEZONE`,
 `TOURNAMENT_DAY_START_HOUR`, `REWARD_REMINDER_RUN_HOUR`, and
@@ -51,7 +51,8 @@ scripts/deploy-production.sh
 
 The current conservative fail-safe procedure is:
 
-1. validate commands, checkout, branch, database, and deployment lock;
+1. validate commands, checkout, branch, deployment lock, and that the
+   runtime/Alembic SQLite path is exactly the database selected for backup;
 2. fetch `origin/main` without changing the checkout;
 3. require a fast-forward and exactly one target Alembic head;
 4. stop `gambit.service` and verify no known SQLite writer remains;
@@ -70,9 +71,28 @@ the migration succeeds. The present stop/update/migrate/start sequence is an
 operational implementation of that invariant, not a permanent architectural
 requirement for all future deployment automation.
 
+Schedule deployment outside active tournaments. The service stop deliberately
+interrupts Telegram FSM state, and webhook setup uses
+`drop_pending_updates=True`; an in-progress operational flow must not straddle a
+deployment.
+
+The database consistency preflight resolves `DATABASE_URL` through application
+Settings, compares its canonical filesystem path with `GAMBIT_DB_PATH` (relative
+overrides are rooted at the checkout), and verifies that systemd loads
+`/opt/apps/gambit/.env`. Non-SQLite, in-memory, SQLite URI, mismatched, or
+non-filesystem configurations fail before the service is stopped. Runtime,
+Alembic, bootstrap CLI, backup, integrity checks, and migrations consequently
+operate on one database.
+
 A non-blocking lock rejects parallel deploys. Tracked or staged production
 changes block deployment. Existing untracked runtime/archive files are not
 deleted.
+
+The local wrapper invokes the deployment script already present in the
+production checkout. Therefore the first rollout of a changed deployment script
+is executed by the previously installed version; its new checks apply on the
+next invocation unless that rollout is handled as an explicitly reviewed
+bootstrap operation.
 
 ## Failure Semantics
 
@@ -84,8 +104,9 @@ deleted.
   script reports diagnostics but does not automatically stop or roll back.
 - A retention cleanup failure after all deployment checks reports a warning but
   does not mark the healthy release as failed.
-- The script never performs automatic Alembic downgrade, database restore, Git
-  reset, or backup deletion.
+- The script never performs automatic Alembic downgrade, database restore, or
+  Git reset. Backup deletion is limited to the successful post-deploy retention
+  stage described below; failed deployments do not delete backups.
 
 Do not rerun a failed deployment until the failed stage and current
 service/database state are understood.

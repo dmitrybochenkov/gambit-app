@@ -88,6 +88,10 @@ fi
         common_header
         + """
 case "$*" in
+  "run python -m app.cli.resolve_database_path")
+    [[ "${FAIL_DB_RESOLUTION:-0}" != 1 ]] || exit 1
+    printf '%s\n' "${RUNTIME_DB_PATH:-$TEST_REPO_ROOT/data/gambit.db}"
+    ;;
   "run alembic heads") printf 'e5f6a7b8c9d1 (head)\n' ;;
   "run alembic upgrade head") [[ "${FAIL_MIGRATION:-0}" != 1 ]] ;;
   "run alembic current") printf 'e5f6a7b8c9d1 (head)\n' ;;
@@ -103,6 +107,7 @@ esac
         common_header
         + """
 case "$1" in
+  show) printf '%s (ignore_errors=no)\n' "${SYSTEMD_ENV_FILE:-$TEST_REPO_ROOT/.env}" ;;
   stop)
     [[ "${SERVICE_ACTIVE_AFTER_STOP:-0}" == 1 ]] || printf 'inactive\n' > "$SERVICE_STATE"
     ;;
@@ -269,6 +274,61 @@ def test_missing_uv_fails_preflight_before_service_stop(
     assert result.returncode != 0
     assert "Required command is unavailable: uv" in result.stderr
     assert not command_log.exists() or "systemctl stop" not in command_log.read_text()
+
+
+def test_database_path_mismatch_fails_before_service_stop(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    other_database = Path(env["TEST_REPO_ROOT"]) / "data" / "other.db"
+    other_database.write_bytes(b"database")
+    env["GAMBIT_DB_PATH"] = str(other_database)
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    assert "does not match the runtime/Alembic database" in result.stderr
+    commands = command_log.read_text()
+    assert "systemctl stop" not in commands
+    assert ".backup" not in commands
+
+
+def test_unsupported_runtime_database_configuration_fails_before_service_stop(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    env["FAIL_DB_RESOLUTION"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    commands = command_log.read_text()
+    assert "systemctl stop" not in commands
+    assert ".backup" not in commands
+
+
+def test_relative_database_path_is_resolved_from_repository_root(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, _, env = deploy_checkout
+    env["GAMBIT_DB_PATH"] = "data/gambit.db"
+
+    result = _run(script, env)
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_wrong_systemd_environment_file_fails_before_service_stop(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, command_log, env = deploy_checkout
+    env["SYSTEMD_ENV_FILE"] = "/etc/gambit.env"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    assert "must load environment" in result.stderr
+    assert "systemctl stop" not in command_log.read_text()
 
 
 @pytest.mark.parametrize("dirty_flag", ["FAIL_TRACKED_DIRT", "FAIL_STAGED_DIRT"])

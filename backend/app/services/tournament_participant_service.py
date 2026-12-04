@@ -21,6 +21,7 @@ from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
 from app.db.repositories.user_repository import UserRepository
 from app.db.session import SessionFactory
+from app.db.transactions import acquire_sqlite_write_lock
 from app.domain.open_tournament_edit_policy import can_edit_open_tournament_for_actor
 from app.domain.tournament_close_policy import is_tournament_closeable
 from app.domain.tournament_day import resolve_tournament_day
@@ -250,6 +251,7 @@ class TournamentParticipantService:
     ) -> OpenTournamentPlayerDeleteResultView:
         async with self.session_factory() as session:
             try:
+                await acquire_sqlite_write_lock(session)
                 await access_policy.require_superadmin(session, actor_user_id)
                 tournament = await self._require_closeable_tournament(session, tournament_id)
                 player = await self._require_tournament_result_player(

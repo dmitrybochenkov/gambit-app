@@ -2,8 +2,9 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT.parent
@@ -61,7 +62,7 @@ class Settings(BaseSettings):
         return value
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(BACKEND_ROOT / ".env", PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -73,9 +74,36 @@ class Settings(BaseSettings):
     @property
     def effective_database_url(self) -> str:
         configured = self.database_url.strip()
-        if configured:
+        if not configured:
+            return f"sqlite+aiosqlite:///{DEFAULT_DATABASE_PATH.as_posix()}"
+        url = make_url(configured)
+        if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
             return configured
-        return f"sqlite+aiosqlite:///{DEFAULT_DATABASE_PATH.as_posix()}"
+        database_path = Path(url.database)
+        if not database_path.is_absolute():
+            database_path = PROJECT_ROOT / database_path
+        return url.set(database=str(database_path.absolute())).render_as_string(hide_password=False)
+
+    @property
+    def effective_sqlite_database_path(self) -> Path:
+        url = make_url(self.effective_database_url)
+        if url.get_backend_name() != "sqlite":
+            raise ValueError("DATABASE_URL must use SQLite for filesystem deployment")
+        if not url.database or url.database == ":memory:" or url.query.get("uri") == "true":
+            raise ValueError("DATABASE_URL must reference a SQLite filesystem database")
+        path = Path(url.database)
+        if not path.is_absolute():
+            raise ValueError("SQLite database path must resolve to an absolute path")
+        return path.absolute()
+
+    @model_validator(mode="after")
+    def _public_telegram_configuration_is_complete(self) -> "Settings":
+        if self.effective_public_base_url:
+            if not self.telegram_bot_token.strip():
+                raise ValueError("TELEGRAM_BOT_TOKEN is required when PUBLIC_BASE_URL is set")
+            if not self.telegram_webhook_secret.strip():
+                raise ValueError("TELEGRAM_WEBHOOK_SECRET is required when PUBLIC_BASE_URL is set")
+        return self
 
     @property
     def effective_sync_database_url(self) -> str:

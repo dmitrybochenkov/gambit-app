@@ -17,6 +17,7 @@ from app.db.repositories.tournament_repository import TournamentRepository
 from app.db.repositories.tournament_result_repository import TournamentResultRepository
 from app.db.repositories.user_repository import UserRepository
 from app.db.session import SessionFactory
+from app.db.transactions import acquire_sqlite_write_lock
 from app.domain.open_tournament_edit_policy import (
     can_edit_open_tournament_for_actor,
     is_superadmin_late_open_tournament_override,
@@ -272,6 +273,7 @@ class TournamentCheckInService:
         reward_id: int | None = None,
     ) -> CheckInResultView:
         async with self.session_factory() as session:
+            await acquire_sqlite_write_lock(session)
             admin = await access_policy.require_admin(session, actor_user_id)
             tournament = await self._require_editable_tournament_for_actor(
                 session,

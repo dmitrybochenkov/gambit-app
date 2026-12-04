@@ -18,6 +18,7 @@ from app.db.repositories.tournament_type_repository import TournamentTypeReposit
 from app.db.repositories.tournament_variant_repository import TournamentVariantRepository
 from app.db.repositories.user_repository import UserRepository
 from app.db.session import SessionFactory
+from app.db.transactions import acquire_sqlite_write_lock
 from app.domain.open_tournament_edit_policy import can_edit_open_tournament_for_actor
 from app.domain.tournament_day import resolve_tournament_day
 from app.services.access_policy import ActiveUserRequiredError, access_policy
@@ -206,6 +207,7 @@ class PlayerRewardService:
     ) -> PlayerRewardView:
         business_date = self._tournament_day()
         async with self.session_factory() as session:
+            await acquire_sqlite_write_lock(session)
             admin = await access_policy.require_admin(session, actor_user_id)
             tournament = await TournamentRepository(session).get_by_id(tournament_id)
             if tournament is None or not can_edit_open_tournament_for_actor(

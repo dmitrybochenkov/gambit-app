@@ -133,6 +133,14 @@ def test_webapp_init_data_verifier_rejects_malformed_auth_date() -> None:
         verifier().verify(raw)
 
 
+@pytest.mark.parametrize("timestamp", ["999999999999999999999999", "-999999999999999999999999"])
+def test_webapp_init_data_verifier_rejects_out_of_range_auth_date(timestamp: str) -> None:
+    raw = signed_init_data(extra={"auth_date": timestamp})
+
+    with pytest.raises(TelegramWebAppAuthError, match="Malformed initData auth_date"):
+        verifier().verify(raw)
+
+
 async def get_me(
     raw_init_data: str | None = None,
     *,
