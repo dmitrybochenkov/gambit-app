@@ -61,6 +61,60 @@ require_command() {
     }
 }
 
+cleanup_old_deployment_backups() {
+    local candidate candidate_name candidate_size sidecar
+    local cleanup_failed=false
+    local removed_backups=0
+    local removed_sidecars=0
+    local freed_bytes=0
+
+    printf 'Keeping current backup: %s\n' "$backup_path"
+    for candidate in "$BACKUP_DIR"/gambit-before-deploy-*.db; do
+        [[ -f "$candidate" ]] || continue
+        [[ "$candidate" != "$backup_path" ]] || continue
+        candidate_name="${candidate##*/}"
+        if [[ ! "$candidate_name" =~ ^gambit-before-deploy-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}\.db$ ]]; then
+            continue
+        fi
+        if ! candidate_size="$(wc -c < "$candidate")"; then
+            printf 'Cannot determine backup size; preserving: %s\n' "$candidate" >&2
+            cleanup_failed=true
+            continue
+        fi
+        candidate_size="${candidate_size//[[:space:]]/}"
+        printf 'Deleting old backup: %s (%s bytes)\n' "$candidate" "$candidate_size"
+        if ! rm -- "$candidate"; then
+            printf 'Cannot delete old backup: %s\n' "$candidate" >&2
+            cleanup_failed=true
+            continue
+        fi
+        removed_backups=$((removed_backups + 1))
+        freed_bytes=$((freed_bytes + candidate_size))
+
+        sidecar="$candidate.sha256"
+        if [[ -f "$sidecar" ]]; then
+            if ! candidate_size="$(wc -c < "$sidecar")"; then
+                printf 'Cannot determine sidecar size; preserving: %s\n' "$sidecar" >&2
+                cleanup_failed=true
+                continue
+            fi
+            candidate_size="${candidate_size//[[:space:]]/}"
+            printf 'Deleting backup checksum: %s (%s bytes)\n' "$sidecar" "$candidate_size"
+            if ! rm -- "$sidecar"; then
+                printf 'Cannot delete backup checksum: %s\n' "$sidecar" >&2
+                cleanup_failed=true
+                continue
+            fi
+            removed_sidecars=$((removed_sidecars + 1))
+            freed_bytes=$((freed_bytes + candidate_size))
+        fi
+    done
+
+    printf 'Removed old backup copies: %s; checksum files: %s; freed: %s bytes.\n' \
+        "$removed_backups" "$removed_sidecars" "$freed_bytes"
+    [[ "$cleanup_failed" == false ]]
+}
+
 remote_alembic_head() {
     local target_ref="$1"
     local file content revision parent candidate
@@ -115,7 +169,7 @@ remote_alembic_head() {
 }
 
 log_stage "$stage"
-for command_name in git uv sqlite3 curl sudo systemctl journalctl sha256sum flock fuser sed awk head; do
+for command_name in git uv sqlite3 curl sudo systemctl journalctl sha256sum flock fuser sed awk head wc rm; do
     require_command "$command_name"
 done
 
@@ -278,6 +332,12 @@ if [[ "$post_start_revision" != "$expected_head" ]]; then
     printf 'Post-start Alembic revision mismatch: current=%s expected=%s\n' \
         "$post_start_revision" "$expected_head" >&2
     false
+fi
+
+stage="backup-retention"
+log_stage "$stage"
+if ! cleanup_old_deployment_backups; then
+    printf 'WARNING: backup retention cleanup was incomplete; the deployment remains successful.\n' >&2
 fi
 
 stage="done"

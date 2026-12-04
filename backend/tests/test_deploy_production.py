@@ -129,6 +129,12 @@ esac
         bin_dir / "flock",
         common_header + '[[ "${LOCK_HELD:-0}" != 1 ]]\n',
     )
+    _write_executable(
+        bin_dir / "rm",
+        common_header
+        + '[[ "${FAIL_RETENTION_DELETE:-0}" != 1 ]] || exit 1\n'
+        + 'exec /bin/rm "$@"\n',
+    )
 
     env = os.environ.copy()
     env.update(
@@ -399,6 +405,86 @@ def test_successful_deploy_runs_fail_safe_sequence(
     assert "Service state: active" in result.stdout
     assert "Health result: ok" in result.stdout
     assert "Database backup SHA-256:" in result.stdout
+    assert "[backup-retention]" in result.stdout
+    assert "Removed old backup copies: 0" in result.stdout
+
+
+def test_successful_deploy_keeps_current_backup_and_removes_old_verified_backups(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, _, env = deploy_checkout
+    backup_dir = Path(env["TEST_REPO_ROOT"]) / "data" / "backups"
+    backup_dir.mkdir()
+    old_backup = backup_dir / "gambit-before-deploy-20260101-120000-abcdef123456.db"
+    old_checksum = Path(f"{old_backup}.sha256")
+    old_backup.write_bytes(b"old backup")
+    old_checksum.write_text("checksum\n")
+
+    result = _run(script, env)
+
+    assert result.returncode == 0, result.stderr
+    current_backups = list(backup_dir.glob("gambit-before-deploy-*.db"))
+    assert len(current_backups) == 1
+    assert current_backups[0] != old_backup
+    assert not old_backup.exists()
+    assert not old_checksum.exists()
+    assert "Removed old backup copies: 1; checksum files: 1" in result.stdout
+
+
+def test_failed_deploy_preserves_previous_and_current_backups(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, _, env = deploy_checkout
+    backup_dir = Path(env["TEST_REPO_ROOT"]) / "data" / "backups"
+    backup_dir.mkdir()
+    old_backup = backup_dir / "gambit-before-deploy-20260101-120000-abcdef123456.db"
+    old_backup.write_bytes(b"old backup")
+    env["FAIL_MIGRATION"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode != 0
+    assert old_backup.exists()
+    assert len(list(backup_dir.glob("gambit-before-deploy-*.db"))) == 2
+    assert "[backup-retention]" not in result.stdout
+
+
+def test_retention_deletion_failure_warns_without_failing_deployment(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, _, env = deploy_checkout
+    backup_dir = Path(env["TEST_REPO_ROOT"]) / "data" / "backups"
+    backup_dir.mkdir()
+    old_backup = backup_dir / "gambit-before-deploy-20260101-120000-abcdef123456.db"
+    old_backup.write_bytes(b"old backup")
+    env["FAIL_RETENTION_DELETE"] = "1"
+
+    result = _run(script, env)
+
+    assert result.returncode == 0
+    assert old_backup.exists()
+    assert "Cannot delete old backup" in result.stderr
+    assert "WARNING: backup retention cleanup was incomplete" in result.stderr
+    assert "Service state: active" in result.stdout
+
+
+def test_retention_preserves_unrelated_and_unrecognized_files(
+    deploy_checkout: tuple[Path, Path, dict[str, str]],
+) -> None:
+    script, _, env = deploy_checkout
+    backup_dir = Path(env["TEST_REPO_ROOT"]) / "data" / "backups"
+    backup_dir.mkdir()
+    unrelated = backup_dir / "technodrome-export.db"
+    malformed = backup_dir / "gambit-before-deploy-manual.db"
+    wal = backup_dir / "gambit.db-wal"
+    notes = backup_dir / "gambit-before-deploy-20260101-120000-abcdef123456.db.notes"
+    for path in (unrelated, malformed, wal, notes):
+        path.write_bytes(b"preserve")
+
+    result = _run(script, env)
+
+    assert result.returncode == 0, result.stderr
+    assert all(path.exists() for path in (unrelated, malformed, wal, notes))
 
 
 def test_script_contains_no_automatic_rollback_or_restore() -> None:

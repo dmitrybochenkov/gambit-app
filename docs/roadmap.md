@@ -42,6 +42,6 @@ rather than Telegram markup or emoji identifiers.
 
 ## Operational Follow-Up
 
-Backup retention and pruning are manual. Any automated retention policy must
-preserve incident recovery requirements and be introduced separately from the
-deployment path.
+Successful deployments retain the current verified pre-deployment backup and
+prune only older backups with the repository-owned filename format. Failed
+deployment recovery copies and unknown files are preserved.

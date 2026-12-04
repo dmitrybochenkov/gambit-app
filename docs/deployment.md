@@ -55,6 +55,7 @@ The current conservative fail-safe procedure is:
 10. verify production SQLite integrity and foreign keys;
 11. start the service and require systemd active;
 12. run a bounded local health check and recheck Alembic revision.
+13. retain the current verified pre-deployment backup and prune older matching copies.
 
 The invariant is that code requiring a new schema must not serve traffic before
 the migration succeeds. The present stop/update/migrate/start sequence is an
@@ -73,6 +74,8 @@ deleted.
 - A failed `systemctl start` means the service is not successfully running.
 - A health or post-start revision failure occurs after a start attempt; the
   script reports diagnostics but does not automatically stop or roll back.
+- A retention cleanup failure after all deployment checks reports a warning but
+  does not mark the healthy release as failed.
 - The script never performs automatic Alembic downgrade, database restore, Git
   reset, or backup deletion.
 
@@ -120,8 +123,22 @@ PRAGMA integrity_check;
 PRAGMA foreign_key_check;
 ```
 
-The script also records its SHA-256. Existing backups are not overwritten or
-pruned. A plain copy of a live SQLite file is not an acceptable backup.
+The script also records its SHA-256. A plain copy of a live SQLite file is not
+an acceptable backup.
+
+After every mandatory deployment check has succeeded, the script runs backup
+retention cleanup while still holding the deployment lock. It keeps the backup
+created by the current deployment and removes older files only when their names
+strictly match `gambit-before-deploy-<UTC timestamp>-<source commit>.db`, along
+with an associated `.sha256` checksum file when present. Unknown files, external
+backup archives, the live database, and SQLite WAL/SHM files are never selected.
+
+A failed or interrupted deployment does not run cleanup, so both the previous
+backups and the current attempt's verified backup remain available. Cleanup
+errors are reported as warnings after a successful deployment and do not turn a
+healthy release into a failed one. Long-term backups are retained externally on
+Technodrome; local pre-deployment retention intentionally keeps one latest
+verified copy.
 
 ## Recovery And Rollback
 
