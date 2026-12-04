@@ -11,6 +11,7 @@ from app.bot.telegram.formatters import results as result_fmt
 from app.bot.telegram.formatters import tournaments as tournament_fmt
 from app.bot.telegram.handlers.admin.shared import (
     RESULT_SUMMARY_PARSE_MODE,
+    parse_nonnegative_int,
     resolve_admin_actor_user_id,
 )
 from app.bot.telegram.handlers.admin.shared import (
@@ -737,6 +738,7 @@ async def select_closed_result_player(
                     ),
                 )
             return
+        await state.set_state(None)
         await callback.answer()
         if callback.message is not None:
             await edit_message_if_changed(
@@ -785,6 +787,35 @@ async def select_closed_result_field(
         if player is None:
             await callback.answer(result_text.PLAYER_NOT_FOUND, show_alert=True)
             return
+        if callback_data.field == superadmin_tournament_close_kb.AdminClosedResultField.BONUS:
+            await state.set_state(AdminResultStates.entering_closed_result_bonus_value)
+            await state.update_data(
+                closed_bonus_tournament_id=callback_data.tournament_id,
+                closed_bonus_player_id=callback_data.player_id,
+                closed_bonus_page=callback_data.page,
+                closed_bonus_label=results.bonus_points_label,
+                closed_bonus_prompt_message_id=callback.message.message_id
+                if callback.message is not None
+                else 0,
+            )
+            await callback.answer()
+            if callback.message is not None:
+                await edit_message_if_changed(
+                    callback.message,
+                    text=result_text.admin_results_manual_value_prompt(
+                        callback_data.field.value,
+                        bonus_label=results.bonus_points_label,
+                    ),
+                    reply_markup=(
+                        superadmin_tournament_close_kb.admin_closed_result_bonus_input_keyboard(
+                            tournament_id=callback_data.tournament_id,
+                            page=callback_data.page,
+                            player_id=callback_data.player_id,
+                        )
+                    ),
+                )
+            return
+        await state.set_state(None)
         await callback.answer()
         if callback.message is not None:
             await edit_message_if_changed(
@@ -841,6 +872,7 @@ async def select_closed_result_value(
                 value=callback_data.value,
             )
             await _store_closed_correction_draft(state, draft)
+            await state.set_state(None)
             results = await correction_service.get_closed_tournament_draft_results(
                 await resolve_admin_actor_user_id(callback.from_user.id),
                 draft,
@@ -874,6 +906,7 @@ async def select_closed_result_value(
         if player is None:
             await callback.answer(result_text.PLAYER_NOT_FOUND, show_alert=True)
             return
+        await state.set_state(None)
         await callback.answer()
         if callback.message is not None:
             await edit_message_if_changed(
@@ -1232,6 +1265,81 @@ async def enter_closed_result_replacement_search(message: Message, state: FSMCon
             page=page,
             current_player_id=current_player_id,
             players=players,
+        ),
+    )
+
+
+@router.message(AdminResultStates.entering_closed_result_bonus_value)
+async def enter_closed_result_bonus_value(message: Message, state: FSMContext) -> None:
+    if message.from_user is None:
+        return
+    data = await state.get_data()
+    tournament_id = int(data["closed_bonus_tournament_id"])
+    player_id = int(data["closed_bonus_player_id"])
+    page = int(data.get("closed_bonus_page", 0))
+    bonus_label = str(data.get("closed_bonus_label") or "Бонус")
+    try:
+        value = parse_nonnegative_int(message.text or "")
+        draft = await _closed_correction_draft(
+            await resolve_admin_actor_user_id(message.from_user.id),
+            tournament_id,
+            state,
+        )
+        draft = await correction_service.update_closed_tournament_draft_result_field(
+            await resolve_admin_actor_user_id(message.from_user.id),
+            draft,
+            player_id=player_id,
+            field=ResultField.BONUS,
+            value=value,
+        )
+        await _store_closed_correction_draft(state, draft)
+        results = await correction_service.get_closed_tournament_draft_results(
+            await resolve_admin_actor_user_id(message.from_user.id),
+            draft,
+        )
+    except AdminAccessDeniedError:
+        await state.clear()
+        await message.answer(text.ACCESS_DENIED)
+        return
+    except ResultTournamentNotFoundError:
+        await state.clear()
+        await message.answer(text.ADMIN_RESULTS_NOT_FOUND)
+        return
+    except ClosedTournamentCorrectionStaleError:
+        await state.clear()
+        await message.answer("Исправление устарело. Открой турнир заново.")
+        return
+    except (ResultInvalidPlayerDataError, ResultUserNotFoundError, ValueError):
+        await message.answer(
+            result_text.admin_results_invalid_manual_value(
+                ResultField.BONUS.value,
+                bonus_label=bonus_label,
+            ),
+            reply_markup=superadmin_tournament_close_kb.admin_closed_result_bonus_input_keyboard(
+                tournament_id=tournament_id,
+                page=page,
+                player_id=player_id,
+            ),
+        )
+        return
+
+    player = find_result_player(results, player_id)
+    if player is None:
+        await state.clear()
+        await message.answer(result_text.PLAYER_NOT_FOUND)
+        return
+    await state.set_state(None)
+    await _delete_message_by_id(
+        message,
+        int(data.get("closed_bonus_prompt_message_id", 0)),
+    )
+    await message.answer(result_text.ADMIN_RESULTS_SAVED)
+    await message.answer(
+        result_fmt.player_detail(results, player),
+        reply_markup=superadmin_tournament_close_kb.admin_closed_result_player_fields_keyboard(
+            results,
+            player,
+            page,
         ),
     )
 

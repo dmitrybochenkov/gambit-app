@@ -126,6 +126,7 @@ from app.services.dto.registrations import (
     TournamentRegistrationsDetailView,
 )
 from app.services.dto.results import (
+    ClosedTournamentCorrectionDraftView,
     OpenTournamentPlayerDeletePreviewView,
     TournamentCloseReadinessView,
     TournamentCombinationsView,
@@ -134,6 +135,7 @@ from app.services.dto.results import (
     TournamentPublicationPlaceView,
     TournamentResultPlayerView,
     TournamentResultPublicationView,
+    TournamentResultSnapshotItemView,
     TournamentResultsView,
 )
 from app.services.dto.rewards import (
@@ -3388,6 +3390,292 @@ def test_closed_correction_player_replacement_keyboards() -> None:
     assert "🔁 Заменить игрока" in inline_keyboard_texts(fields)
     assert inline_keyboard_texts(search) == ["Новый игрок", "⬅️ Назад", "❌ Отмена"]
     assert inline_keyboard_texts(confirmation) == ["✅ Заменить", "⬅️ Назад", "❌ Отмена"]
+
+
+def _closed_bonus_draft(*, bonus_points: int = 200) -> ClosedTournamentCorrectionDraftView:
+    original = (
+        TournamentResultSnapshotItemView(
+            player_id=10,
+            display_name="Игрок 1",
+            place=1,
+            knockouts_count=2,
+            big_knockouts_count=0,
+            bonus_points=200,
+            result_id=100,
+        ),
+        TournamentResultSnapshotItemView(
+            player_id=20,
+            display_name="Игрок 2",
+            place=2,
+            knockouts_count=1,
+            big_knockouts_count=0,
+            bonus_points=0,
+            result_id=200,
+        ),
+    )
+    proposed = (
+        replace(original[0], bonus_points=bonus_points),
+        replace(original[1], knockouts_count=3),
+    )
+    return ClosedTournamentCorrectionDraftView(
+        tournament_id=125,
+        original_tournament_fund=1000,
+        proposed_tournament_fund=1200,
+        original_results=original,
+        proposed_results=proposed,
+    )
+
+
+def _closed_bonus_results(*, bonus_points: int = 200) -> TournamentResultsView:
+    return TournamentResultsView(
+        tournament=tournament_view(125, date(2026, 8, 22), 1, "Bounty"),
+        tournament_fund=1200,
+        players=[
+            TournamentResultPlayerView(
+                player_id=10,
+                display_name="Игрок 1",
+                place=1,
+                knockouts_count=2,
+                big_knockouts_count=0,
+                bonus_points=bonus_points,
+            ),
+            TournamentResultPlayerView(
+                player_id=20,
+                display_name="Игрок 2",
+                place=2,
+                knockouts_count=3,
+                big_knockouts_count=0,
+            ),
+        ],
+        knockout_mode="small",
+        supports_bonus_points=True,
+    )
+
+
+async def test_closed_correction_bonus_uses_manual_input_without_number_buttons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = _closed_bonus_draft()
+    results = _closed_bonus_results()
+    service = SimpleNamespace(
+        get_closed_tournament_draft_results=AsyncMock(return_value=results),
+    )
+    monkeypatch.setattr(superadmin_close_handlers, "correction_service", service)
+    state = MutableState()
+    await state.update_data(
+        closed_correction_draft_125=(
+            superadmin_close_handlers.ClosedTournamentCorrectionService.correction_draft_to_payload(
+                draft
+            )
+        )
+    )
+    message = SimpleNamespace(message_id=55, edit_text=AsyncMock())
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=100),
+        message=message,
+        answer=AsyncMock(),
+    )
+
+    await superadmin_close_handlers.select_closed_result_field(
+        callback,
+        superadmin_tournament_close_kb.AdminClosedResultFieldCallback(
+            action=superadmin_tournament_close_kb.AdminClosedResultFieldAction.OPEN,
+            tournament_id=125,
+            page=2,
+            player_id=10,
+            field=superadmin_tournament_close_kb.AdminClosedResultField.BONUS,
+        ),
+        state,
+    )
+
+    assert state.state == AdminResultStates.entering_closed_result_bonus_value
+    assert state.data["closed_bonus_tournament_id"] == 125
+    assert state.data["closed_bonus_player_id"] == 10
+    assert state.data["closed_bonus_page"] == 2
+    assert state.data["closed_bonus_prompt_message_id"] == 55
+    assert message.edit_text.await_args.args[0] == "Введи бонусные очки числом."
+    assert inline_keyboard_texts(message.edit_text.await_args.kwargs["reply_markup"]) == [
+        "🧹 Очистить",
+        "⬅️ Назад",
+        "❌ Отмена",
+    ]
+    buttons = [
+        button
+        for row in message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        for button in row
+    ]
+    clear_callback = superadmin_tournament_close_kb.AdminClosedResultValueCallback.unpack(
+        buttons[0].callback_data or ""
+    )
+    back_callback = superadmin_tournament_close_kb.AdminClosedResultValueCallback.unpack(
+        buttons[1].callback_data or ""
+    )
+    assert clear_callback.action == (
+        superadmin_tournament_close_kb.AdminClosedResultValueAction.SET
+    )
+    assert clear_callback.value == 0
+    assert back_callback.action == (
+        superadmin_tournament_close_kb.AdminClosedResultValueAction.BACK
+    )
+
+
+def test_closed_correction_non_bonus_fields_keep_inline_value_keyboards() -> None:
+    for field, expected_values in (
+        (superadmin_tournament_close_kb.AdminClosedResultField.KNOCKOUTS, range(1, 16)),
+        (superadmin_tournament_close_kb.AdminClosedResultField.BIG_KNOCKOUTS, range(1, 16)),
+        (superadmin_tournament_close_kb.AdminClosedResultField.PLACE, range(1, 6)),
+    ):
+        keyboard = superadmin_tournament_close_kb.admin_closed_result_value_keyboard(
+            tournament_id=125,
+            page=0,
+            player_id=10,
+            field=field,
+        )
+        labels = inline_keyboard_texts(keyboard)
+        assert labels[: len(expected_values)] == [str(value) for value in expected_values]
+
+
+async def test_closed_correction_bonus_back_preserves_draft_and_exits_input_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = _closed_bonus_draft()
+    results = _closed_bonus_results()
+    service = SimpleNamespace(
+        get_closed_tournament_draft_results=AsyncMock(return_value=results),
+    )
+    monkeypatch.setattr(superadmin_close_handlers, "correction_service", service)
+    state = MutableState()
+    payload = (
+        superadmin_close_handlers.ClosedTournamentCorrectionService.correction_draft_to_payload(
+            draft
+        )
+    )
+    await state.set_state(AdminResultStates.entering_closed_result_bonus_value)
+    await state.update_data(closed_correction_draft_125=payload)
+    message = SimpleNamespace(edit_text=AsyncMock())
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=100),
+        message=message,
+        answer=AsyncMock(),
+    )
+
+    await superadmin_close_handlers.select_closed_result_value(
+        callback,
+        superadmin_tournament_close_kb.AdminClosedResultValueCallback(
+            action=superadmin_tournament_close_kb.AdminClosedResultValueAction.BACK,
+            tournament_id=125,
+            page=2,
+            player_id=10,
+            field=superadmin_tournament_close_kb.AdminClosedResultField.BONUS,
+        ),
+        state,
+    )
+
+    assert state.state is None
+    assert state.data["closed_correction_draft_125"] == payload
+    assert "Игрок 1" in message.edit_text.await_args.args[0]
+
+
+@pytest.mark.parametrize("value", [0, 15, 16, 200, 275, 1000])
+async def test_closed_correction_bonus_accepts_any_nonnegative_integer(
+    monkeypatch: pytest.MonkeyPatch,
+    value: int,
+) -> None:
+    draft = _closed_bonus_draft()
+    updated = _closed_bonus_draft(bonus_points=value)
+    results = _closed_bonus_results(bonus_points=value)
+    service = SimpleNamespace(
+        update_closed_tournament_draft_result_field=AsyncMock(return_value=updated),
+        get_closed_tournament_draft_results=AsyncMock(return_value=results),
+    )
+    monkeypatch.setattr(superadmin_close_handlers, "correction_service", service)
+    state = MutableState()
+    await state.set_state(AdminResultStates.entering_closed_result_bonus_value)
+    await state.update_data(
+        closed_correction_draft_125=(
+            superadmin_close_handlers.ClosedTournamentCorrectionService.correction_draft_to_payload(
+                draft
+            )
+        ),
+        closed_bonus_tournament_id=125,
+        closed_bonus_player_id=10,
+        closed_bonus_page=2,
+        closed_bonus_label="Бонус",
+        closed_bonus_prompt_message_id=55,
+    )
+    bot = SimpleNamespace(delete_message=AsyncMock())
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=100),
+        text=str(value),
+        answer=AsyncMock(),
+        bot=bot,
+        chat=SimpleNamespace(id=100),
+    )
+
+    await superadmin_close_handlers.enter_closed_result_bonus_value(message, state)
+
+    service.update_closed_tournament_draft_result_field.assert_awaited_once_with(
+        1,
+        draft,
+        player_id=10,
+        field=superadmin_close_handlers.ResultField.BONUS,
+        value=value,
+    )
+    stored = (
+        superadmin_close_handlers.ClosedTournamentCorrectionService.correction_draft_from_payload(
+            state.data["closed_correction_draft_125"]
+        )
+    )
+    assert stored == updated
+    assert stored.proposed_tournament_fund == 1200
+    assert stored.proposed_results[1].knockouts_count == 3
+    assert state.state is None
+    bot.delete_message.assert_awaited_once_with(chat_id=100, message_id=55)
+    assert message.answer.await_args_list[0].args[0] == "Результат сохранен."
+    assert "Бонус" in message.answer.await_args_list[1].args[0]
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "текст", ""])
+async def test_closed_correction_invalid_bonus_keeps_draft_and_input_state(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    draft = _closed_bonus_draft()
+    service = SimpleNamespace(
+        update_closed_tournament_draft_result_field=AsyncMock(),
+    )
+    monkeypatch.setattr(superadmin_close_handlers, "correction_service", service)
+    state = MutableState()
+    payload = (
+        superadmin_close_handlers.ClosedTournamentCorrectionService.correction_draft_to_payload(
+            draft
+        )
+    )
+    await state.set_state(AdminResultStates.entering_closed_result_bonus_value)
+    await state.update_data(
+        closed_correction_draft_125=payload,
+        closed_bonus_tournament_id=125,
+        closed_bonus_player_id=10,
+        closed_bonus_page=2,
+        closed_bonus_label="Бонус",
+    )
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=100),
+        text=value or None,
+        answer=AsyncMock(),
+    )
+
+    await superadmin_close_handlers.enter_closed_result_bonus_value(message, state)
+
+    service.update_closed_tournament_draft_result_field.assert_not_awaited()
+    assert state.data["closed_correction_draft_125"] == payload
+    assert state.state == AdminResultStates.entering_closed_result_bonus_value
+    assert message.answer.await_args.args[0] == "Бонус должен быть неотрицательным числом."
+    assert inline_keyboard_texts(message.answer.await_args.kwargs["reply_markup"]) == [
+        "🧹 Очистить",
+        "⬅️ Назад",
+        "❌ Отмена",
+    ]
 
 
 def test_close_tournament_tables_hide_disabled_columns_for_classic() -> None:

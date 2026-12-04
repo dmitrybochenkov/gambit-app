@@ -872,6 +872,33 @@ def admin_closed_result_value_keyboard(
     return builder.as_markup()
 
 
+def admin_closed_result_bonus_input_keyboard(
+    *,
+    tournament_id: int,
+    page: int,
+    player_id: int,
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for text, action in (
+        ("🧹 Очистить", AdminClosedResultValueAction.SET),
+        ("⬅️ Назад", AdminClosedResultValueAction.BACK),
+        (labels.ADMIN_CANCEL, AdminClosedResultValueAction.CANCEL),
+    ):
+        builder.button(
+            text=text,
+            callback_data=AdminClosedResultValueCallback(
+                action=action,
+                tournament_id=tournament_id,
+                page=page,
+                player_id=player_id,
+                field=AdminClosedResultField.BONUS,
+                value=0,
+            ),
+        )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def _closed_player_button_text(
     results: TournamentResultsView,
     player: TournamentResultPlayerView,

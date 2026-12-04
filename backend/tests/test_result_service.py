@@ -1555,6 +1555,7 @@ async def test_closed_mystery_bounty_correction_updates_knockouts_without_big_kn
                     checked_in_by_user_id=superadmin.id,
                     place=place,
                     knockouts_count=3 if place == 1 else 0,
+                    bonus_points=200 if place == 1 else 0,
                 )
                 for place, player in enumerate(players, start=1)
             ]
@@ -1590,6 +1591,13 @@ async def test_closed_mystery_bounty_correction_updates_knockouts_without_big_kn
         ResultField.KNOCKOUTS,
         5,
     )
+    draft = await correction_service.update_closed_tournament_draft_result_field(
+        1,
+        draft,
+        first_player_id,
+        ResultField.BONUS,
+        275,
+    )
     updated = await correction_service.get_closed_tournament_draft_results(1, draft)
     player = find_result_player(updated, first_player_id)
     assert player is not None
@@ -1600,15 +1608,23 @@ async def test_closed_mystery_bounty_correction_updates_knockouts_without_big_kn
     )
     assert persisted is not None
     assert persisted.knockouts_count == 3
+    assert persisted.bonus_points == 200
 
     correction = await correction_service.build_closed_tournament_correction_preview(1, draft)
 
     assert [
         (change.display_name, [(field.label, field.before, field.after) for field in change.fields])
         for change in correction.result_changes
-    ] == [("Player 1", [("КО", "3", "5")])]
+    ] == [("Player 1", [("КО", "3", "5"), ("Бонус", "200", "275")])]
     assert correction.reward_changes == ()
     await correction_service.apply_closed_tournament_correction(1, draft)
+    persisted = find_result_player(
+        await correction_service.get_closed_tournament_results(1, tournament_id),
+        first_player_id,
+    )
+    assert persisted is not None
+    assert persisted.knockouts_count == 5
+    assert persisted.bonus_points == 275
     await engine.dispose()
 
 

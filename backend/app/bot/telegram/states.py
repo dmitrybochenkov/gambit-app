@@ -58,4 +58,5 @@ class AdminResultStates(StatesGroup):
     collecting_tournament_photos = State()
     entering_closed_add_player_search = State()
     entering_closed_result_replacement_search = State()
+    entering_closed_result_bonus_value = State()
     entering_closed_tournament_fund = State()
