@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import User
@@ -8,6 +8,9 @@ from app.db.models.enums import UserGender, UserRole, UserStatus
 class UserRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    async def acquire_initialization_lock(self) -> None:
+        await self.session.execute(text("BEGIN IMMEDIATE"))
 
     async def get_by_telegram_id(self, telegram_id: int) -> User | None:
         result = await self.session.execute(select(User).where(User.telegram_id == telegram_id))

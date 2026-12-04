@@ -34,6 +34,12 @@ class UserView:
 
 
 @dataclass(frozen=True)
+class InitialSuperadminBootstrapResult:
+    user: UserView
+    created: bool
+
+
+@dataclass(frozen=True)
 class UserStartView:
     status: UserStartStatusView
     user: UserView | None = None

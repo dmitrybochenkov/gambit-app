@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     reward_reminder_run_hour: int = 12
 
     data_dir: str = "../data"
-    logs_dir: str = "../logs"
     webapp_dir: str = "../webapp"
     site_dir: str = "../site"
     database_url: str = ""
@@ -72,10 +71,6 @@ class Settings(BaseSettings):
     @property
     def resolved_data_dir(self) -> Path:
         return self._resolve_path(self.data_dir)
-
-    @property
-    def resolved_logs_dir(self) -> Path:
-        return self._resolve_path(self.logs_dir)
 
     @property
     def resolved_webapp_dir(self) -> Path:

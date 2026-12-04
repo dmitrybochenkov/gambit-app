@@ -56,13 +56,24 @@ See [Architecture](docs/architecture.md),
 
 ## Local Development
 
-Create local configuration and install dependencies:
+Clone the repository, create local configuration, and install dependencies:
 
 ```bash
+git clone <repository-url> gambit-app
+cd gambit-app
 cp .env.example .env
 cd backend
 uv sync --extra dev
 uv run alembic upgrade head
+```
+
+For a brand-new database, create the first SUPERADMIN explicitly before starting
+the application:
+
+```bash
+uv run python -m app.cli.create_initial_superadmin \
+  --telegram-id <id> \
+  --display-name "<name>"
 ```
 
 Start the backend:
@@ -74,6 +85,12 @@ uv run uvicorn app.main:app --reload
 The default health endpoint is `http://127.0.0.1:8100/health`. The root `.env`
 is the standard configuration file; `backend/.env` is also supported. Never
 commit tokens, webhook secrets, production database files, or backups.
+
+Alembic creates the scoring configurations, seasons, tournament format and
+variant catalog, weekly template, and achievement-type metadata required by a
+clean installation. It intentionally does not create users. The initial
+SUPERADMIN command is only for an empty user database; it is not an account
+recovery or role-promotion mechanism for an existing installation.
 
 ## Validation
 

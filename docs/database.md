@@ -19,6 +19,34 @@ uv run alembic upgrade head
 Use an explicit temporary `DATABASE_URL` for migration experiments. Never run
 tests or migration validation against the development or production database.
 
+## Clean Installation
+
+A new Gambit database is initialized without imports or snapshots:
+
+```bash
+git clone <repository-url> gambit-app
+cd gambit-app
+cp .env.example .env
+cd backend
+uv sync --extra dev
+uv run alembic upgrade head
+uv run python -m app.cli.create_initial_superadmin \
+  --telegram-id <id> \
+  --display-name "<name>"
+uv run uvicorn app.main:app --reload
+```
+
+The migration chain creates the scoring configurations, dated/open-ended
+seasons, legacy compatibility format data, constructor families and immutable
+variants, economy/prize/reward rules, weekly template, and achievement-type
+metadata. It does not create users, tournaments, registrations, results, issued
+rewards, or achievements.
+
+`create_initial_superadmin` is an explicit one-time operation for a database
+whose `users` table is empty. An identical retry is safe, but any other existing
+user state is rejected without mutation. The command cannot promote users and
+must not be used to recover administrative access to an existing installation.
+
 ## Current Schema Areas
 
 ### Identity And Seasons
