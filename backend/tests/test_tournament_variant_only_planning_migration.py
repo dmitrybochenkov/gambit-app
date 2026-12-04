@@ -1,33 +1,16 @@
-import os
-import shutil
 import sqlite3
-import subprocess
-import sys
 from pathlib import Path
+
+from migration_test_database import database_at_revision, run_alembic
 
 PREVIOUS_REVISION = "3d4e5f6a7b8c"
 TARGET_REVISION = "4e5f6a7b8c9d"
-SNAPSHOT = Path(__file__).resolve().parents[2] / "gambit-production-snapshot.db"
 
 
-def _alembic(db_path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
-    env["UV_CACHE_DIR"] = "/tmp/gambit-uv-cache"
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", *args],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        check=check,
-        capture_output=True,
-        text=True,
+def test_variant_only_expand_preserves_populated_rows_and_ids(tmp_path: Path) -> None:
+    db_path = database_at_revision(
+        tmp_path, "stage5a-populated.db", PREVIOUS_REVISION, populated=True
     )
-
-
-def test_variant_only_expand_preserves_snapshot_rows_and_ids(tmp_path: Path) -> None:
-    db_path = tmp_path / "stage5a-snapshot.db"
-    shutil.copy2(SNAPSHOT, db_path)
-    _alembic(db_path, "upgrade", PREVIOUS_REVISION)
     with sqlite3.connect(db_path) as connection:
         before = {
             table: connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
@@ -41,7 +24,7 @@ def test_variant_only_expand_preserves_snapshot_rows_and_ids(tmp_path: Path) -> 
             )
         }
 
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
 
     with sqlite3.connect(db_path) as connection:
         for table, rows in before.items():
@@ -62,9 +45,9 @@ def test_variant_only_expand_preserves_snapshot_rows_and_ids(tmp_path: Path) -> 
 def test_variant_only_rows_make_downgrade_fail_closed_without_data_loss(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "stage5a-downgrade.db"
-    shutil.copy2(SNAPSHOT, db_path)
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    db_path = database_at_revision(
+        tmp_path, "stage5a-downgrade.db", TARGET_REVISION, populated=True
+    )
     with sqlite3.connect(db_path) as connection:
         season_id, scoring_config_id = connection.execute(
             "SELECT id, scoring_config_id FROM seasons ORDER BY id DESC LIMIT 1"
@@ -91,7 +74,7 @@ def test_variant_only_rows_make_downgrade_fail_closed_without_data_loss(
         template_id = connection.execute("SELECT last_insert_rowid()").fetchone()[0]
         connection.commit()
 
-    failed = _alembic(db_path, "downgrade", PREVIOUS_REVISION, check=False)
+    failed = run_alembic(db_path, "downgrade", PREVIOUS_REVISION, check=False)
 
     assert failed.returncode != 0
     assert "Cannot downgrade variant-only planning rows" in (failed.stdout + failed.stderr)

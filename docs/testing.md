@@ -58,6 +58,9 @@ Use a fresh temporary SQLite database and a separate production-like copy at the
 previous revision. Check `PRAGMA foreign_key_check` and
 `PRAGMA integrity_check`. For data migrations, assert preserved IDs, values,
 relationships, idempotency/fail-closed behavior, and downgrade limitations.
+Repository tests build these databases from Alembic revisions and synthetic
+records; they must not depend on a local production snapshot or contain real
+player data.
 
 ### Tier E: Release
 

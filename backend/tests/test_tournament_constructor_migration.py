@@ -1,12 +1,9 @@
-import os
-import shutil
 import sqlite3
-import subprocess
-import sys
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pytest
+from migration_test_database import database_at_revision, run_alembic
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -21,31 +18,10 @@ from app.services.tournament_runtime_rules import (
 PREVIOUS_REVISION = "0a1b2c3d4e5f"
 TARGET_REVISION = "1b2c3d4e5f6a"
 RUNTIME_REVISION = "3d4e5f6a7b8c"
-SNAPSHOT = Path(__file__).resolve().parents[2] / "gambit-production-snapshot.db"
 
 
-def _alembic(
-    db_path: Path,
-    *arguments: str,
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
-    env["UV_CACHE_DIR"] = "/tmp/gambit-uv-cache"
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", *arguments],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        check=check,
-        capture_output=True,
-        text=True,
-    )
-
-
-def _copy_snapshot(tmp_path: Path, name: str) -> Path:
-    target = tmp_path / name
-    shutil.copy2(SNAPSHOT, target)
-    return target
+def _copy_synthetic_history(tmp_path: Path, name: str) -> Path:
+    return database_at_revision(tmp_path, name, PREVIOUS_REVISION, populated=True)
 
 
 def _old_data_snapshot(connection: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
@@ -77,15 +53,15 @@ def _old_data_snapshot(connection: sqlite3.Connection) -> dict[str, list[tuple[o
 
 
 @pytest.mark.parametrize("copy_number", [1, 2])
-def test_snapshot_upgrade_is_deterministic_and_preserves_old_data(
+def test_populated_upgrade_is_deterministic_and_preserves_old_data(
     tmp_path: Path,
     copy_number: int,
 ) -> None:
-    db_path = _copy_snapshot(tmp_path, f"constructor-{copy_number}.db")
+    db_path = _copy_synthetic_history(tmp_path, f"constructor-{copy_number}.db")
     with sqlite3.connect(db_path) as connection:
         before = _old_data_snapshot(connection)
 
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
 
     with sqlite3.connect(db_path) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
@@ -104,11 +80,11 @@ def test_snapshot_upgrade_is_deterministic_and_preserves_old_data(
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
-def test_snapshot_mapping_preserves_variant_numbers_and_legacy_boundary(
+def test_populated_mapping_preserves_variant_numbers_and_legacy_boundary(
     tmp_path: Path,
 ) -> None:
-    db_path = _copy_snapshot(tmp_path, "mapping.db")
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    db_path = _copy_synthetic_history(tmp_path, "mapping.db")
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
 
     expected = {
         "classic": ("Классика", 1),
@@ -164,8 +140,8 @@ def test_snapshot_mapping_preserves_variant_numbers_and_legacy_boundary(
 
 
 def test_new_variants_reproduce_all_closed_nonlegacy_points(tmp_path: Path) -> None:
-    db_path = _copy_snapshot(tmp_path, "equivalence.db")
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    db_path = _copy_synthetic_history(tmp_path, "equivalence.db")
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
 
     checked_rows = 0
     with sqlite3.connect(db_path) as connection:
@@ -217,9 +193,9 @@ def test_new_variants_reproduce_all_closed_nonlegacy_points(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_runtime_rules_reproduce_migrated_snapshot_points(tmp_path: Path) -> None:
-    db_path = _copy_snapshot(tmp_path, "runtime-equivalence.db")
-    _alembic(db_path, "upgrade", RUNTIME_REVISION)
+async def test_runtime_rules_reproduce_migrated_populated_points(tmp_path: Path) -> None:
+    db_path = _copy_synthetic_history(tmp_path, "runtime-equivalence.db")
+    run_alembic(db_path, "upgrade", RUNTIME_REVISION)
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     checked_rows = 0
@@ -268,12 +244,12 @@ async def test_runtime_rules_reproduce_migrated_snapshot_points(tmp_path: Path) 
 
 
 def test_downgrade_removes_only_expand_schema(tmp_path: Path) -> None:
-    db_path = _copy_snapshot(tmp_path, "downgrade.db")
+    db_path = _copy_synthetic_history(tmp_path, "downgrade.db")
     with sqlite3.connect(db_path) as connection:
         before = _old_data_snapshot(connection)
 
-    _alembic(db_path, "upgrade", TARGET_REVISION)
-    _alembic(db_path, "downgrade", PREVIOUS_REVISION)
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
+    run_alembic(db_path, "downgrade", PREVIOUS_REVISION)
 
     with sqlite3.connect(db_path) as connection:
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
@@ -293,7 +269,7 @@ def test_downgrade_removes_only_expand_schema(tmp_path: Path) -> None:
 
 
 def test_conflicting_source_configuration_fails_before_expand_schema(tmp_path: Path) -> None:
-    db_path = _copy_snapshot(tmp_path, "conflict.db")
+    db_path = _copy_synthetic_history(tmp_path, "conflict.db")
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             """
@@ -306,7 +282,7 @@ def test_conflicting_source_configuration_fails_before_expand_schema(tmp_path: P
         )
         connection.commit()
 
-    failed = _alembic(db_path, "upgrade", TARGET_REVISION, check=False)
+    failed = run_alembic(db_path, "upgrade", TARGET_REVISION, check=False)
 
     assert failed.returncode != 0
     assert "Unexpected full configuration for tournament type 'classic'" in failed.stderr

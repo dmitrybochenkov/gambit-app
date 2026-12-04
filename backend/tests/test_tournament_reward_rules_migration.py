@@ -1,38 +1,14 @@
-import os
-import shutil
 import sqlite3
-import subprocess
-import sys
 from pathlib import Path
+
+from migration_test_database import database_at_revision, run_alembic
 
 PREVIOUS_REVISION = "2c3d4e5f6a7b"
 TARGET_REVISION = "3d4e5f6a7b8c"
-SNAPSHOT = Path(__file__).resolve().parents[2] / "gambit-production-snapshot.db"
-
-
-def _alembic(
-    db_path: Path,
-    *arguments: str,
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
-    env["UV_CACHE_DIR"] = "/tmp/gambit-uv-cache"
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", *arguments],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        check=check,
-        capture_output=True,
-        text=True,
-    )
 
 
 def _copy_at_previous_revision(tmp_path: Path, name: str) -> Path:
-    target = tmp_path / name
-    shutil.copy2(SNAPSHOT, target)
-    _alembic(target, "upgrade", PREVIOUS_REVISION)
-    return target
+    return database_at_revision(tmp_path, name, PREVIOUS_REVISION, populated=True)
 
 
 def _historical_snapshot(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
@@ -52,7 +28,7 @@ def test_reward_rule_backfill_preserves_history_and_recomputes_fingerprints(
             connection.execute("SELECT id, fingerprint FROM tournament_variants")
         )
 
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
 
     with sqlite3.connect(db_path) as connection:
         assert _historical_snapshot(connection) == before
@@ -109,8 +85,8 @@ def test_reward_rule_migration_downgrade_restores_previous_fingerprints(
     with sqlite3.connect(db_path) as connection:
         before = dict(connection.execute("SELECT id, fingerprint FROM tournament_variants"))
 
-    _alembic(db_path, "upgrade", TARGET_REVISION)
-    _alembic(db_path, "downgrade", PREVIOUS_REVISION)
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
+    run_alembic(db_path, "downgrade", PREVIOUS_REVISION)
 
     with sqlite3.connect(db_path) as connection:
         assert dict(connection.execute("SELECT id, fingerprint FROM tournament_variants")) == before
@@ -127,7 +103,7 @@ def test_reward_rule_migration_downgrade_fails_closed_for_custom_rules(
     tmp_path: Path,
 ) -> None:
     db_path = _copy_at_previous_revision(tmp_path, "reward-rules-custom.db")
-    _alembic(db_path, "upgrade", TARGET_REVISION)
+    run_alembic(db_path, "upgrade", TARGET_REVISION)
     with sqlite3.connect(db_path) as connection:
         variant_id = connection.execute(
             "SELECT id FROM tournament_variants WHERE is_legacy_unknown = 0 ORDER BY id LIMIT 1"
@@ -138,7 +114,7 @@ def test_reward_rule_migration_downgrade_fails_closed_for_custom_rules(
         )
         connection.commit()
 
-    result = _alembic(db_path, "downgrade", PREVIOUS_REVISION, check=False)
+    result = run_alembic(db_path, "downgrade", PREVIOUS_REVISION, check=False)
 
     assert result.returncode != 0
     assert "not representable" in (result.stdout + result.stderr)
@@ -166,7 +142,7 @@ def test_reward_rule_migration_fails_closed_when_top_three_prize_place_is_missin
         )
         connection.commit()
 
-    result = _alembic(db_path, "upgrade", TARGET_REVISION, check=False)
+    result = run_alembic(db_path, "upgrade", TARGET_REVISION, check=False)
 
     assert result.returncode != 0
     assert "missing prize places [3]" in (result.stdout + result.stderr)
