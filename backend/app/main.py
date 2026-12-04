@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -15,10 +16,32 @@ from app.bot.telegram.runtime import setup_telegram_webhook, shutdown_telegram_b
 from app.config import settings
 from app.db.session import engine
 
+APP_NAME = "Gambit App"
+logger = logging.getLogger(__name__)
+
+
+def _log_publication_integration_state(
+    *,
+    club_channel_id: int | None,
+    club_chat_id: int | None,
+) -> None:
+    logger.info(
+        "Telegram club channel publication integration: %s",
+        "enabled" if club_channel_id is not None else "disabled",
+    )
+    logger.info(
+        "Telegram club chat publication integration: %s",
+        "enabled" if club_chat_id is not None else "disabled",
+    )
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     del app
+    _log_publication_integration_state(
+        club_channel_id=settings.telegram_club_channel_id,
+        club_chat_id=settings.telegram_club_chat_id,
+    )
     await setup_telegram_webhook()
     await start_reward_reminder_scheduler(telegram_bot)
     yield
@@ -27,7 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await engine.dispose()
 
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app = FastAPI(title=APP_NAME, lifespan=lifespan)
 app.add_exception_handler(ApiError, api_error_handler)
 app.include_router(health_router)
 app.include_router(api_v1_router)

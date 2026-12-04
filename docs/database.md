@@ -3,8 +3,9 @@
 ## Engine And Configuration
 
 Production uses SQLite through SQLAlchemy 2 and aiosqlite. Unless
-`DATABASE_URL` is set, the database is `<DATA_DIR>/gambit.db`; the repository
-default resolves to `data/gambit.db`.
+`DATABASE_URL` is set, the database path is the repository-root
+`data/gambit.db`, calculated from the installed application source rather than
+the process working directory.
 
 Useful local commands:
 

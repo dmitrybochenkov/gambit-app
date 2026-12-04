@@ -67,6 +67,12 @@ Inject `Clock` and use `resolve_tournament_day()` for game-day decisions. Do not
 use `date.today()` or `datetime.now()` directly in domain behavior. The business
 day begins at `TOURNAMENT_DAY_START_HOUR` in `CLUB_TIMEZONE`.
 
+`Settings` and the root `.env.example` form one environment contract. Every
+supported Settings field must appear in the template, and every active template
+key must map to a Settings field. Changes to either side require a regression
+test proving this synchronization. Tests must provide required environment
+values explicitly and must not depend on a developer's local `.env`.
+
 ## Telegram And FSM
 
 Unconfirmed multi-step input belongs in aiogram FSM; the database stores only

@@ -1,26 +1,25 @@
 from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = BACKEND_ROOT.parent
+DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "gambit.db"
 
 
 class Settings(BaseSettings):
-    app_name: str = "Gambit App"
-    public_base_url: str = ""
-    club_timezone: str = "Europe/Moscow"
-    tournament_day_start_hour: int = 11
-    reward_reminder_run_hour: int = 12
+    club_timezone: str
+    tournament_day_start_hour: int
+    reward_reminder_run_hour: int
+    telegram_webapp_auth_max_age_seconds: int
 
-    data_dir: str = "../data"
-    webapp_dir: str = "../webapp"
-    site_dir: str = "../site"
+    public_base_url: str = ""
     database_url: str = ""
     telegram_bot_token: str = ""
     telegram_webhook_secret: str = ""
-    telegram_webapp_auth_max_age_seconds: int = 86_400
     telegram_club_chat_id: int | None = None
     telegram_club_channel_id: int | None = None
 
@@ -29,6 +28,15 @@ class Settings(BaseSettings):
     def _empty_telegram_destination_is_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("club_timezone")
+    @classmethod
+    def _club_timezone_is_valid(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("club_timezone must be a valid IANA timezone") from exc
         return value
 
     @field_validator("tournament_day_start_hour")
@@ -58,25 +66,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @staticmethod
-    def _resolve_path(value: str) -> Path:
-        path = Path(value).expanduser()
-        if path.is_absolute():
-            return path
-        return (BACKEND_ROOT / path).resolve()
-
-    @property
-    def resolved_data_dir(self) -> Path:
-        return self._resolve_path(self.data_dir)
-
-    @property
-    def resolved_webapp_dir(self) -> Path:
-        return self._resolve_path(self.webapp_dir)
-
-    @property
-    def resolved_site_dir(self) -> Path:
-        return self._resolve_path(self.site_dir)
-
     @property
     def effective_public_base_url(self) -> str:
         return self.public_base_url.strip().rstrip("/")
@@ -86,8 +75,7 @@ class Settings(BaseSettings):
         configured = self.database_url.strip()
         if configured:
             return configured
-        database_path = self.resolved_data_dir / "gambit.db"
-        return f"sqlite+aiosqlite:///{database_path.as_posix()}"
+        return f"sqlite+aiosqlite:///{DEFAULT_DATABASE_PATH.as_posix()}"
 
     @property
     def effective_sync_database_url(self) -> str:
@@ -96,7 +84,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return Settings()  # pyright: ignore[reportCallIssue]
 
 
 settings = get_settings()

@@ -21,6 +21,14 @@ When `PUBLIC_BASE_URL` is set, runtime uses Telegram webhook mode and requires
 header are rejected. Secrets belong in production environment configuration and
 must never be printed or committed.
 
+The production `.env` must explicitly define `CLUB_TIMEZONE`,
+`TOURNAMENT_DAY_START_HOUR`, `REWARD_REMINDER_RUN_HOUR`, and
+`TELEGRAM_WEBAPP_AUTH_MAX_AGE_SECONDS`; application and Alembic initialization
+fail validation if any is missing or invalid. `DATABASE_URL=` intentionally
+selects `/opt/apps/gambit/data/gambit.db`. Club channel and chat IDs are
+independent optional publication integrations: leaving either value empty
+disables only that destination.
+
 ## Standard Deployment
 
 From the local repository run:

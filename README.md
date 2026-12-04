@@ -67,6 +67,13 @@ uv sync --extra dev
 uv run alembic upgrade head
 ```
 
+Before running any application or Alembic command, configure the four required
+operational values in `.env`: `CLUB_TIMEZONE`,
+`TOURNAMENT_DAY_START_HOUR`, `REWARD_REMINDER_RUN_HOUR`, and
+`TELEGRAM_WEBAPP_AUTH_MAX_AGE_SECONDS`. The provided template contains the
+standard Gambit values; startup fails validation when any of them is missing or
+invalid.
+
 For a brand-new database, create the first SUPERADMIN explicitly before starting
 the application:
 

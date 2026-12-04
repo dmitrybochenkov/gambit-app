@@ -2,6 +2,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
 from conftest import (
     build_player,
     seed_tournament_configs_async,
@@ -31,7 +32,38 @@ from app.db.models.enums import (
     UserRole,
     UserStatus,
 )
+from app.db.session import SessionFactory
 from app.services.tournament_publication_service import TournamentPublicationService
+
+
+@pytest.mark.parametrize(
+    ("chat_id", "channel_id", "expected"),
+    [
+        (
+            -100,
+            -200,
+            [
+                (TournamentPublicationDestination.GROUP, -100),
+                (TournamentPublicationDestination.CHANNEL, -200),
+            ],
+        ),
+        (-100, None, [(TournamentPublicationDestination.GROUP, -100)]),
+        (None, -200, [(TournamentPublicationDestination.CHANNEL, -200)]),
+        (None, None, []),
+    ],
+)
+def test_publication_destinations_follow_optional_configuration(
+    chat_id: int | None,
+    channel_id: int | None,
+    expected: list[tuple[TournamentPublicationDestination, int]],
+) -> None:
+    service = TournamentPublicationService(
+        SessionFactory,
+        club_chat_id=chat_id,
+        club_channel_id=channel_id,
+    )
+
+    assert service._destinations() == expected
 
 
 async def test_schedule_publication_uses_detail_dto_and_hash_changes_with_economy(

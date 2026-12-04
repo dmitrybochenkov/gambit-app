@@ -1,3 +1,16 @@
+# ruff: noqa: E402
+
+import os
+
+os.environ.update(
+    {
+        "CLUB_TIMEZONE": "Europe/Moscow",
+        "TOURNAMENT_DAY_START_HOUR": "11",
+        "REWARD_REMINDER_RUN_HOUR": "12",
+        "TELEGRAM_WEBAPP_AUTH_MAX_AGE_SECONDS": "86400",
+    }
+)
+
 from decimal import Decimal
 
 from sqlalchemy import select
