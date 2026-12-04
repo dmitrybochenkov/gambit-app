@@ -76,7 +76,6 @@ Production deployment is a separate explicit authorization.
 - constructor tests cover fingerprints, immutable variants, planning, and
   variant-only runtime;
 - migration tests cover fresh and populated SQLite paths;
-- import tests cover dry-run, apply, strict mapping, and idempotency;
 - deployment tests use stubs and must never invoke real SSH, sudo, systemd, or
   production commands.
 

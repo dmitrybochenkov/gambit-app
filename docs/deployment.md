@@ -158,7 +158,7 @@ Do not use `alembic downgrade` as a substitute for restoring a database and
 application revision known to match. Returning to `main` or retrying deploy
 requires a separate decision after diagnosis.
 
-## Fresh Installation
+## Schema Initialization
 
 Create the schema first:
 
@@ -167,16 +167,3 @@ cd /opt/apps/gambit/backend
 uv sync
 uv run alembic upgrade head
 ```
-
-Then bootstrap the first SUPERADMIN without starting Telegram:
-
-```bash
-/opt/apps/gambit/backend/.venv/bin/python \
-  /opt/apps/gambit/scripts/bootstrap_superadmin.py \
-  --db /opt/apps/gambit/data/gambit.db \
-  --telegram-id <telegram_id> \
-  --display-name "<display name>"
-```
-
-The bootstrap command requires an existing migrated database and is idempotent
-for the same Telegram user.

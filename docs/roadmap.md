@@ -10,7 +10,8 @@ rule, and scoring compatibility structures remain in the schema. A future
 cleanup stage may remove them only after all of the following are proven:
 
 - every relevant tournament and weekly template has a valid variant binding;
-- runtime and maintenance scripts no longer read or write legacy rule data;
+- runtime and supported operational tooling no longer read or write legacy
+  rule data;
 - production data has been audited on a current backup;
 - downgrade/rollback strategy is explicitly approved;
 - historical `legacy_unknown` data remains readable without fabricated rules.

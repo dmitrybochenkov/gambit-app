@@ -125,7 +125,6 @@ migrates, validates the database, starts the service, and checks health. Read
 - [Domain model](docs/domain-model.md) - entities and business invariants
 - [Database](docs/database.md) - schema, constraints, and migration policy
 - [Bot flows](docs/bot-flows.md) - current player, ADMIN, and SUPERADMIN scenarios
-- [Data import](docs/data-import.md) - historical import procedures
 - [Testing](docs/testing.md) - automated tiers and manual smoke checks
 - [Deployment](docs/deployment.md) - production topology, backup, recovery, and rollback
 - [Development contract](docs/development-contract.md) - contributor guardrails
